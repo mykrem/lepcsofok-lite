@@ -114,6 +114,11 @@ export function pcmToWav(pcm, sampleRate = 24000, channels = 1, bits = 16) {
   return Buffer.concat([h, pcm]);
 }
 
+/** Minimális hívás a kulcs ellenőrzésére. */
+export async function ping(key, model) {
+  await call(key, model, { contents: [{ role: 'user', parts: [{ text: 'Say OK.' }] }], generationConfig: { maxOutputTokens: 5 } }, 20000);
+}
+
 /** A kulcshoz elérhető modellek listája (kulcs-ellenőrzésre is jó). */
 export async function listModels(key) {
   const out = [];

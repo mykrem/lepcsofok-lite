@@ -224,13 +224,29 @@ app.get('/api/me', auth, (req, res) => {
 });
 
 app.put('/api/key', auth, wrap(async (req, res) => {
-  const key = String(req.body?.key || '').trim();
-  if (!/^[\w-]{20,100}$/.test(key)) return res.status(400).json({ error: 'Ez nem tűnik érvényes Gemini API kulcsnak.' });
+  // Régi (AIza…) és új (AQ.…) formátumú kulcs is elfogadott; a másolásból eredő
+  // szóközöket, idézőjeleket és "key=" előtagot eltávolítjuk.
+  const key = String(req.body?.key || '')
+    .replace(/\s+/g, '')
+    .replace(/^["'`]+|["'`]+$/g, '')
+    .replace(/^(GEMINI_API_KEY=|GOOGLE_API_KEY=|key=|Bearer)/i, '');
+  if (!/^[\x21-\x7e]{20,512}$/.test(key) || /["'`<>\\]/.test(key)) {
+    return res.status(400).json({ error: 'Ez nem tűnik Gemini API kulcsnak (AIza… vagy AQ.… kezdetű kell).' });
+  }
   let models;
   try {
     models = await gemini.listModels(key);
   } catch (e) {
-    return res.status(400).json({ error: `A kulcs nem működik: ${e.message}` });
+    if (!(e instanceof gemini.GeminiError)) {
+      return res.status(502).json({ error: `A szerver nem éri el a Google API-t (internet / DNS a Pi-n?): ${e.cause?.code || e.message}` });
+    }
+    // Ha a modell-lista nem engedélyezett a kulcsnak, egy rövid generálással ellenőrzünk.
+    try {
+      await gemini.ping(key, gemini.DEFAULT_TEXT_MODEL);
+      models = { text: [], tts: [] };
+    } catch (e2) {
+      return res.status(400).json({ error: `A Google elutasította a kulcsot (${e.status || e2.status}): ${e2.message || e.message}` });
+    }
   }
   const picked = gemini.pickModels(models);
   req.user.geminiKey = store.encrypt(key);
