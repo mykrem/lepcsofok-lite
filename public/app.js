@@ -141,7 +141,8 @@ function viewLogin() {
 // ---------- navigáció ----------
 function go(view) {
   document.querySelectorAll('nav button').forEach((b) => b.classList.toggle('active', b.dataset.view === view));
-  ({ today: viewToday, progress: viewProgress, settings: viewSettings })[view]();
+  if (view !== 'live') stopLive(true);
+  ({ today: viewToday, live: viewLive, progress: viewProgress, settings: viewSettings })[view]();
 }
 document.querySelectorAll('nav button').forEach((b) => (b.onclick = () => go(b.dataset.view)));
 
@@ -556,17 +557,24 @@ async function viewSettings() {
     <div class="card">
       <h3>Gemini API kulcs</h3>
       ${me.hasKey ? '<p>✅ Kulcs elmentve (titkosítva a szerveren).</p>' : '<p>A feladatok generálásához saját Gemini API kulcs kell. Ingyen kérhetsz egyet: <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a></p>'}
-      <div class="row"><input type="password" id="key" class="grow" placeholder="${me.hasKey ? 'Új kulcs megadása…' : 'AIza…'}" autocomplete="off">
+      <div class="row"><input type="password" id="key" class="grow" placeholder="${me.hasKey ? 'Új kulcs megadása…' : 'AQ.… vagy AIza…'}" autocomplete="off">
       <button class="btn primary" id="saveKey">Mentés</button>
       ${me.hasKey ? '<button class="btn danger" id="delKey">Törlés</button>' : ''}</div>
     </div>
     ${me.hasKey ? `
     <div class="card">
       <h3>Modellek és hang</h3>
+      <div class="row" style="justify-content:space-between">
+        <span class="small muted">${s.modelTestAt ? 'Utolsó modell-teszt: ' + new Date(s.modelTestAt).toLocaleString('hu-HU') : 'Még nem futott modell-teszt.'}</span>
+        <button class="btn" id="testModels">🧪 Modellek tesztelése</button>
+      </div>
+      <div id="testReport"></div>
       <label for="textModel">Szöveges modell (feladatgenerálás, értékelés, beszédértés)</label>
       <select id="textModel"><option>${esc(s.textModel)}</option></select>
       <label for="ttsModel">Hangmodell (felolvasás)</label>
       <select id="ttsModel"><option>${esc(s.ttsModel)}</option></select>
+      <label for="liveModel">Live modell (élő beszélgetés)</label>
+      <select id="liveModel"><option>${esc(s.liveModel || '')}</option></select>
       <label for="voice">Hang</label>
       <div class="row"><select id="voice" class="grow">${me.voices.map((v) => `<option ${v === s.voice ? 'selected' : ''}>${v}</option>`).join('')}</select>
       <button class="btn" id="testVoice">🔊 Próba</button><div class="audio-holder" style="width:100%"></div></div>
@@ -591,10 +599,12 @@ async function viewSettings() {
     if (!key) return;
     $('#saveKey').disabled = true;
     try {
+      $('#saveKey').innerHTML = '<span class="spinner"></span> Kulcs és modellek tesztelése…';
       const r = await api('/api/key', { method: 'PUT', body: { key } });
-      toast(`Kulcs rendben. Modellek: ${r.textModel}, ${r.ttsModel}`);
       me = await api('/api/me');
       viewSettings();
+      if (r.test) showTestReport(r.test);
+      toast('Kulcs elmentve, a legjobb elérhető modellek kiválasztva.');
     } catch (e) { toast(e.message, 7000); $('#saveKey').disabled = false; }
   };
   if ($('#delKey')) $('#delKey').onclick = async () => {
@@ -611,8 +621,20 @@ async function viewSettings() {
       };
       fill($('#textModel'), m.text, s.textModel);
       fill($('#ttsModel'), m.tts, s.ttsModel);
+      fill($('#liveModel'), m.live, s.liveModel || '');
     }).catch(() => {});
-    const collect = () => ({ textModel: $('#textModel').value, ttsModel: $('#ttsModel').value, voice: $('#voice').value, dailyGoal: $('#goal').value });
+    $('#testModels').onclick = async () => {
+      const b = $('#testModels');
+      b.disabled = true;
+      b.innerHTML = '<span class="spinner"></span> Tesztelés…';
+      try {
+        const r = await api('/api/models/test', { method: 'POST', body: {} });
+        me = await api('/api/me');
+        viewSettings();
+        showTestReport(r);
+      } catch (e) { toast(e.message, 7000); b.disabled = false; b.textContent = '🧪 Modellek tesztelése'; }
+    };
+    const collect = () => ({ textModel: $('#textModel').value, ttsModel: $('#ttsModel').value, liveModel: $('#liveModel').value, voice: $('#voice').value, dailyGoal: $('#goal').value });
     $('#saveSettings').onclick = async () => {
       try {
         const r = await api('/api/settings', { method: 'PUT', body: collect() });
@@ -643,10 +665,281 @@ async function viewSettings() {
     me = null; batch = null; viewLogin();
   };
 }
+const KIND_HU = { text: 'Szöveg', tts: 'Felolvasás', live: 'Live' };
+function showTestReport(t) {
+  const box = $('#testReport');
+  if (!box) return;
+  if (t.error) { box.innerHTML = `<div class="feedback bad small">A modell-teszt nem futott le: ${esc(t.error)}</div>`; return; }
+  const row = (r) => `<tr><td>${KIND_HU[r.kind]}</td><td><code>${esc(r.id)}</code></td><td>${r.ok ? `✅ ${r.ms} ms` : `❌ <span class="muted">${esc(r.error)}</span>`}</td></tr>`;
+  const missing = ['text', 'tts', 'live'].filter((k) => !t.pick[k]);
+  box.innerHTML = `
+    <div class="feedback ${missing.length ? 'bad' : 'ok'} small">
+      <b>Kiválasztva (a legmagasabb működő):</b>
+      ${['text', 'tts', 'live'].map((k) => `${KIND_HU[k]}: <code>${esc(t.pick[k] || '—')}</code>`).join(' · ')}
+      ${missing.length ? `<br>Nem találtam működő modellt: ${missing.map((k) => KIND_HU[k]).join(', ')}.` : ''}
+      <details style="margin-top:6px"><summary>Teszt részletei (${t.report.length} próba; elérhető: ${t.counts.text} szöveg, ${t.counts.tts} TTS, ${t.counts.live} Live)</summary>
+        <table class="report">${t.report.map(row).join('')}</table></details>
+    </div>`;
+}
+
 function shortUa(ua = '') {
   const os = /Android/.test(ua) ? 'Android' : /iPhone|iPad/.test(ua) ? 'iOS' : /Mac OS/.test(ua) ? 'macOS' : /Windows/.test(ua) ? 'Windows' : /Linux/.test(ua) ? 'Linux' : 'eszköz';
   const br = /Edg\//.test(ua) ? 'Edge' : /Firefox/.test(ua) ? 'Firefox' : /Chrome/.test(ua) ? 'Chrome' : /Safari/.test(ua) ? 'Safari' : '';
   return `${os}${br ? ' / ' + br : ''}`;
+}
+
+// ---------- élő beszélgetés (Gemini Live) ----------
+const SCEN_HU = {
+  theme: '🎯 A nap témája', free: '💬 Szabad beszélgetés', restaurant: '🍽️ Étteremben', interview: '💼 Állásinterjú',
+  doctor: '🩺 Orvosnál', airport: '✈️ Reptéren', shop: '🛍️ Termék visszavitele', opinion: '🤔 Véleménycsere', custom: '✏️ Saját téma',
+};
+let live = null; // { ws, ctxIn, ctxOut, stream, node, nextTime, sources, muted, started, timer }
+
+const WORKLET = `
+class Down extends AudioWorkletProcessor {
+  constructor() { super(); this.ratio = sampleRate / 16000; this.pos = 0; this.out = new Int16Array(1600); this.n = 0; }
+  process(inputs) {
+    const ch = inputs[0] && inputs[0][0];
+    if (ch) {
+      while (this.pos < ch.length) {
+        const v = Math.max(-1, Math.min(1, ch[Math.floor(this.pos)]));
+        this.out[this.n++] = v * 0x7fff;
+        if (this.n === this.out.length) { this.port.postMessage(this.out.buffer.slice(0)); this.n = 0; }
+        this.pos += this.ratio;
+      }
+      this.pos -= ch.length;
+    }
+    return true;
+  }
+}
+registerProcessor('down16k', Down);`;
+
+const abToB64 = (ab) => {
+  const u = new Uint8Array(ab);
+  let s = '';
+  for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000));
+  return btoa(s);
+};
+
+function viewLive() {
+  if (!me.hasKey) return go('settings');
+  if (live) return; // már fut, a nézet maradjon
+  const s = me.settings;
+  app.innerHTML = `
+    <div class="card">
+      <h2>🎧 Élő beszélgetés</h2>
+      <p class="muted">Valós idejű hangos beszélgetés egy AI tanárral (Gemini Live). A szintedhez igazodik, és a gyenge pontjaidat is gyakoroltatja.
+      A végén értékelést kapsz, ami beszámít a szintbecslésbe. A beszélgetés szövegét nem tároljuk.</p>
+      ${s.liveModel ? `<p class="small muted">Modell: <code>${esc(s.liveModel)}</code> · Hang: ${esc(s.voice)}</p>` : '<div class="feedback bad">Nincs Live modell kiválasztva. Futtasd a modell-tesztet a Beállításokban.</div>'}
+      <label>Helyzet</label>
+      <div class="scen">${me.scenarios.concat('custom').map((k, i) => `<button class="opt ${i === 0 ? 'sel' : ''}" data-k="${k}">${SCEN_HU[k] || k}</button>`).join('')}</div>
+      <input type="text" id="custom" placeholder="pl. Bérelek egy autót Skóciában" hidden maxlength="200" style="margin-top:8px">
+      <p class="small muted">Tipp: használj fülhallgatót, így a tanár hangja nem kerül vissza a mikrofonba.</p>
+      <button class="btn primary" id="startLive" ${s.liveModel ? '' : 'disabled'}>🎙️ Beszélgetés indítása</button>
+    </div>`;
+  let scen = me.scenarios[0];
+  app.querySelectorAll('.scen .opt').forEach((b) => (b.onclick = () => {
+    app.querySelectorAll('.scen .opt').forEach((x) => x.classList.remove('sel'));
+    b.classList.add('sel');
+    scen = b.dataset.k;
+    $('#custom').hidden = scen !== 'custom';
+    if (scen === 'custom') $('#custom').focus();
+  }));
+  $('#startLive').onclick = () => startLive(scen, $('#custom').value.trim());
+}
+
+async function startLive(scenario, custom) {
+  if (scenario === 'custom' && !custom) return toast('Írd be a saját témát.');
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
+  } catch (e) {
+    stream = null;
+    toast('Nincs mikrofon-hozzáférés (' + e.message + '), gépeléssel folytatjuk — a tanár hangosan válaszol.', 7000);
+  }
+
+  app.innerHTML = `
+    <div class="card">
+      <div class="row" style="justify-content:space-between">
+        <h3 style="margin:0">🎧 ${esc(SCEN_HU[scenario] || scenario)}</h3>
+        <span class="small muted" id="liveClock">0:00</span>
+      </div>
+      <p id="liveState" class="small muted"><span class="spinner"></span> Kapcsolódás a Gemini Live-hoz…</p>
+      <div class="meter"><div id="lvlMeter"></div></div>
+      <div id="chat" class="chat"></div>
+      <div class="row" style="margin-top:10px">
+        <button class="btn" id="mute">🔇 Némítás</button>
+        <input type="text" id="liveText" class="grow" placeholder="…vagy írj (Enter)" autocomplete="off">
+        <button class="btn primary" id="finish">✅ Befejezés és értékelés</button>
+      </div>
+    </div>`;
+
+  const ctxIn = new AudioContext();
+  const ctxOut = new AudioContext();
+  let node = null;
+  if (stream) {
+    await ctxIn.audioWorklet.addModule(URL.createObjectURL(new Blob([WORKLET], { type: 'application/javascript' })));
+    node = new AudioWorkletNode(ctxIn, 'down16k');
+    ctxIn.createMediaStreamSource(stream).connect(node);
+  }
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  const ws = new WebSocket(`${proto}://${location.host}/api/live?scenario=${encodeURIComponent(scenario)}&custom=${encodeURIComponent(custom || '')}`);
+  live = { ws, ctxIn, ctxOut, stream, node, nextTime: 0, sources: [], muted: false, ready: false, started: Date.now(), cur: { user: null, tutor: null } };
+
+  live.timer = setInterval(() => {
+    const sec = Math.floor((Date.now() - live.started) / 1000);
+    const el = $('#liveClock');
+    if (el) el.textContent = `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
+  }, 1000);
+
+  if (node) node.port.onmessage = (e) => {
+    if (!live?.ready || live.muted || ws.readyState !== 1) return;
+    const pcm = new Int16Array(e.data);
+    let peak = 0;
+    for (let i = 0; i < pcm.length; i += 16) peak = Math.max(peak, Math.abs(pcm[i]));
+    const m = $('#lvlMeter');
+    if (m) m.style.width = Math.min(100, (peak / 32767) * 160) + '%';
+    ws.send(JSON.stringify({ realtimeInput: { audio: { data: abToB64(e.data), mimeType: 'audio/pcm;rate=16000' } } }));
+  };
+
+  ws.onmessage = async (ev) => {
+    const raw = typeof ev.data === 'string' ? ev.data : await ev.data.text();
+    let msg;
+    try { msg = JSON.parse(raw); } catch { return; }
+    handleLiveMsg(msg);
+  };
+  ws.onclose = () => { if (live && !live.result) { stopLive(); } };
+  ws.onerror = () => toast('Megszakadt a kapcsolat a szerverrel.');
+
+  $('#mute').onclick = () => {
+    live.muted = !live.muted;
+    $('#mute').textContent = live.muted ? '🎙️ Mikrofon be' : '🔇 Némítás';
+    if (live.muted) ws.send(JSON.stringify({ realtimeInput: { audioStreamEnd: true } }));
+  };
+  $('#liveText').onkeydown = (e) => {
+    if (e.key !== 'Enter' || !e.target.value.trim() || !live?.ready) return;
+    const t = e.target.value.trim();
+    e.target.value = '';
+    bubble('user', t, true);
+    ws.send(JSON.stringify({ realtimeInput: { text: t } }));
+  };
+  $('#finish').onclick = () => {
+    if (ws.readyState !== 1) return;
+    $('#finish').disabled = true;
+    live.ready = false;
+    flushAudio();
+    ws.send(JSON.stringify({ type: 'finish' }));
+    $('#liveState').innerHTML = '<span class="spinner"></span> Lezárás…';
+  };
+}
+
+function bubble(who, text, standalone = false) {
+  const chat = $('#chat');
+  if (!chat || !text) return;
+  let el = standalone ? null : live.cur[who];
+  if (!el) {
+    el = document.createElement('div');
+    el.className = `msg ${who}`;
+    chat.appendChild(el);
+    if (!standalone) live.cur[who] = el;
+  }
+  el.textContent += text;
+  chat.scrollTop = chat.scrollHeight;
+}
+
+function playPcm(b64, rate = 24000) {
+  const bin = atob(b64);
+  const n = bin.length >> 1;
+  const buf = live.ctxOut.createBuffer(1, n, rate);
+  const ch = buf.getChannelData(0);
+  for (let i = 0; i < n; i++) {
+    let v = bin.charCodeAt(i * 2) | (bin.charCodeAt(i * 2 + 1) << 8);
+    if (v >= 0x8000) v -= 0x10000;
+    ch[i] = v / 0x8000;
+  }
+  const s = live.ctxOut.createBufferSource();
+  s.buffer = buf;
+  s.connect(live.ctxOut.destination);
+  const t = Math.max(live.ctxOut.currentTime + 0.03, live.nextTime);
+  s.start(t);
+  live.nextTime = t + buf.duration;
+  live.sources.push(s);
+  s.onended = () => (live.sources = live.sources.filter((x) => x !== s));
+}
+function flushAudio() {
+  if (!live) return;
+  live.sources.forEach((s) => { try { s.stop(); } catch {} });
+  live.sources = [];
+  live.nextTime = 0;
+}
+
+function handleLiveMsg(msg) {
+  if (!live) return;
+  if (msg.type === 'ready') {
+    live.ready = true;
+    live.ctxOut.resume();
+    $('#liveState').innerHTML = `<span class="rec"><span class="dot"></span> Élő — beszélj nyugodtan angolul</span> <span class="muted">(${esc(msg.model)})</span>`;
+    return;
+  }
+  if (msg.type === 'error') { toast(msg.error, 9000); $('#liveState').textContent = msg.error; return; }
+  if (msg.type === 'goaway') { toast('A Gemini hamarosan lezárja a munkamenetet.'); return; }
+  if (msg.type === 'grading') { $('#liveState').innerHTML = '<span class="spinner"></span> A Gemini értékeli a beszélgetést…'; return; }
+  if (msg.type === 'result') { live.result = msg; showLiveResult(msg); stopLive(); return; }
+  const sc = msg.serverContent;
+  if (!sc) return;
+  if (sc.interrupted) { flushAudio(); live.cur.tutor = null; }
+  for (const p of sc.modelTurn?.parts || []) {
+    if (p.inlineData?.data && /audio/.test(p.inlineData.mimeType || 'audio')) {
+      const rate = Number(((p.inlineData.mimeType || '').match(/rate=(\d+)/) || [])[1]) || 24000;
+      playPcm(p.inlineData.data, rate);
+    }
+  }
+  if (sc.inputTranscription?.text) { live.cur.tutor = null; bubble('user', sc.inputTranscription.text); }
+  if (sc.outputTranscription?.text) { live.cur.user = null; bubble('tutor', sc.outputTranscription.text); }
+  if (sc.turnComplete) { live.cur.user = null; live.cur.tutor = null; }
+}
+
+function stopLive(silent = false) {
+  if (!live) return;
+  const l = live;
+  live = null;
+  clearInterval(l.timer);
+  try { l.node?.disconnect(); } catch {}
+  l.stream?.getTracks().forEach((t) => t.stop());
+  l.ctxIn.close().catch(() => {});
+  setTimeout(() => l.ctxOut.close().catch(() => {}), silent ? 0 : 500);
+  if (l.ws.readyState <= 1) l.ws.close();
+  if (!silent && !l.result) {
+    const st = $('#liveState');
+    if (st) st.textContent = 'A beszélgetés véget ért.';
+    const f = $('#finish');
+    if (f) { f.disabled = false; f.textContent = 'Új beszélgetés'; f.onclick = () => viewLive(); }
+  }
+}
+
+function showLiveResult(r) {
+  if (r.level) setLevel(r.level);
+  const chatHtml = $('#chat')?.innerHTML || '';
+  const pct = (v) => Math.round(v * 100) + '%';
+  app.innerHTML = r.skipped
+    ? `<div class="card"><h3>Beszélgetés vége</h3><p>${esc(r.note || '')}</p><button class="btn primary" id="again">Új beszélgetés</button></div>`
+    : `<div class="card">
+        <h2>🎉 Beszélgetés értékelése</h2>
+        ${r.note ? `<p class="small muted">${esc(r.note)}</p>` : ''}
+        <div class="stats">
+          <div class="stat"><b>${r.estimated.cefr}</b><span>mutatott beszédszint (${r.estimated.value})</span></div>
+          <div class="stat"><b>${pct(r.score)}</b><span>összteljesítmény</span></div>
+          <div class="stat"><b>${pct(r.grammar)}</b><span>nyelvtan</span></div>
+          <div class="stat"><b>${pct(r.vocabulary)}</b><span>szókincs</span></div>
+          <div class="stat"><b>${pct(r.fluency)}</b><span>folyékonyság</span></div>
+        </div>
+        <p style="margin-top:14px">${esc(r.feedback_hu)}</p>
+        ${r.highlights.length ? `<h3>Így lett volna jobb</h3><ul>${r.highlights.map((h) => `<li><s class="muted">${esc(h.said)}</s> → <b>${esc(h.better)}</b><br><span class="small muted">${esc(h.note_hu)}</span></li>`).join('')}</ul>` : ''}
+        <p class="small">${r.changes.map(deltaText).join('<br>')}</p>
+        <button class="btn primary" id="again">Új beszélgetés</button>
+      </div>`;
+  if (chatHtml) app.insertAdjacentHTML('beforeend', `<div class="card"><details><summary>Átirat (nem mentjük el)</summary><div class="chat">${chatHtml}</div></details></div>`);
+  $('#again').onclick = () => viewLive();
 }
 
 boot();

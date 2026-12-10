@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # Lépcsőfok Lite telepítő / frissítő — Raspberry Pi (arm64/armv7) és bármilyen Linux Dockerrel.
 #   curl -fsSL https://raw.githubusercontent.com/mykrem/lepcsofok-lite/main/install.sh | bash
-# Saját domainnel (automatikus HTTPS):
-#   curl -fsSL https://raw.githubusercontent.com/mykrem/lepcsofok-lite/main/install.sh | DOMAIN=angol.example.com bash
+# A HTTPS-t (passkey-hez kell) a cloudflared tunnel adja: irányítsd a http://localhost:3000-ra.
 set -euo pipefail
 
 REPO="${REPO:-https://github.com/mykrem/lepcsofok-lite.git}"
@@ -45,29 +44,19 @@ set_env() { # kulcs érték
   if grep -q "^$1=" .env; then sed -i "s|^$1=.*|$1=$2|" .env; else echo "$1=$2" >> .env; fi
 }
 [ -n "${PORT:-}" ] && set_env PORT "$PORT"
-if [ -n "${DOMAIN:-}" ]; then
-  set_env DOMAIN "$DOMAIN"
-  set_env ORIGIN "https://$DOMAIN"
-fi
-CUR_DOMAIN="$(grep '^DOMAIN=' .env | cut -d= -f2- || true)"
-
-PROFILE=""
-[ -n "$CUR_DOMAIN" ] && PROFILE="--profile https"
+# régi (Caddy-s) telepítés maradványainak leállítása
+$DOCKER compose down --remove-orphans >/dev/null 2>&1 || true
 
 say "Build és indítás (első alkalommal a Pi-n pár percig tarthat)…"
-$DOCKER compose $PROFILE up -d --build
+$DOCKER compose up -d --build --remove-orphans
 
 APP_PORT="$(grep '^PORT=' .env | cut -d= -f2- || echo 3000)"
 IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
 echo
 say "Kész! 🎉"
-if [ -n "$CUR_DOMAIN" ]; then
-  echo "   Nyisd meg: https://$CUR_DOMAIN"
-else
-  echo "   Helyben: http://localhost:${APP_PORT}"
-  echo "   Hálózaton: http://${IP:-<pi-ip>}:${APP_PORT}"
-  echo
-  echo "   ⚠️  A passkey-hez HTTPS + domain kell (kivéve localhost)."
-  echo "   Legegyszerűbb: Tailscale →  sudo tailscale serve --bg ${APP_PORT}"
-  echo "   vagy saját domain:  curl -fsSL https://raw.githubusercontent.com/mykrem/lepcsofok-lite/main/install.sh | DOMAIN=angol.example.com bash"
-fi
+echo "   Helyben: http://localhost:${APP_PORT}"
+echo "   Hálózaton: http://${IP:-<pi-ip>}:${APP_PORT}"
+echo
+echo "   🔒 A passkey-hez HTTPS kell: a cloudflared tunnel ingress-e mutasson ide:"
+echo "      service: http://localhost:${APP_PORT}"
+echo "   majd nyisd meg a tunnel domainjét (https://...)."

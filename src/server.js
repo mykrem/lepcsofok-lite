@@ -10,7 +10,9 @@ import * as store from './store.js';
 import { SKILLS } from './store.js';
 import * as gemini from './gemini.js';
 import { recordResult, weakTopics, streak, cefr, overall, normTopic, BANDS } from './level.js';
-import { generateBatch, gradeTranslation, gradeGapFree, gradeSpeaking } from './tasks.js';
+import { generateBatch, gradeTranslation, gradeGapFree, gradeSpeaking, themeOfDay } from './tasks.js';
+import { WebSocket } from 'ws';
+import { attachLive, SCENARIOS } from './live.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT) || 3000;
@@ -148,10 +150,15 @@ app.post('/api/auth/register/verify', wrap(async (req, res) => {
   const c = takeChallenge(req);
   if (!c) return res.status(400).json({ error: 'A kihívás lejárt, próbáld újra.' });
   const { rpID, origin } = rp(req);
-  const v = await verifyRegistrationResponse({
-    response: req.body, expectedChallenge: c.challenge, expectedOrigin: origin, expectedRPID: rpID,
-    requireUserVerification: false,
-  });
+  let v;
+  try {
+    v = await verifyRegistrationResponse({
+      response: req.body, expectedChallenge: c.challenge, expectedOrigin: origin, expectedRPID: rpID,
+      requireUserVerification: false,
+    });
+  } catch (e) {
+    return res.status(400).json({ error: 'A passkey ellenőrzése sikertelen: ' + e.message });
+  }
   if (!v.verified || !v.registrationInfo) return res.status(400).json({ error: 'A passkey ellenőrzése sikertelen.' });
   const { credential } = v.registrationInfo;
   let user;
@@ -188,11 +195,16 @@ app.post('/api/auth/login/verify', wrap(async (req, res) => {
   const found = store.findByCredential(req.body?.id);
   if (!found) return res.status(400).json({ error: 'Ismeretlen passkey. Lehet, hogy ezen a szerveren még nincs fiókod.' });
   const { rpID, origin } = rp(req);
-  const v = await verifyAuthenticationResponse({
-    response: req.body, expectedChallenge: c.challenge, expectedOrigin: origin, expectedRPID: rpID,
-    credential: { id: found.pk.id, publicKey: new Uint8Array(Buffer.from(found.pk.publicKey, 'base64url')), counter: found.pk.counter, transports: found.pk.transports },
-    requireUserVerification: false,
-  });
+  let v;
+  try {
+    v = await verifyAuthenticationResponse({
+      response: req.body, expectedChallenge: c.challenge, expectedOrigin: origin, expectedRPID: rpID,
+      credential: { id: found.pk.id, publicKey: new Uint8Array(Buffer.from(found.pk.publicKey, 'base64url')), counter: found.pk.counter, transports: found.pk.transports },
+      requireUserVerification: false,
+    });
+  } catch (e) {
+    return res.status(400).json({ error: 'A bejelentkezés sikertelen: ' + e.message });
+  }
   if (!v.verified) return res.status(400).json({ error: 'A bejelentkezés sikertelen.' });
   found.pk.counter = v.authenticationInfo.newCounter;
   found.pk.lastUsed = Date.now();
@@ -216,8 +228,10 @@ app.get('/api/me', auth, (req, res) => {
       ...u.settings,
       textModel: u.settings.textModel || gemini.DEFAULT_TEXT_MODEL,
       ttsModel: u.settings.ttsModel || gemini.DEFAULT_TTS_MODEL,
+      liveModel: u.settings.liveModel || gemini.DEFAULT_LIVE_MODEL,
     },
     voices: gemini.VOICES,
+    scenarios: Object.keys(SCENARIOS),
     passkeys: u.passkeys.map((p) => ({ createdAt: p.createdAt, lastUsed: p.lastUsed, device: p.device })),
     level: { overall: overall(u), cefr: cefr(overall(u)) },
   });
@@ -233,9 +247,8 @@ app.put('/api/key', auth, wrap(async (req, res) => {
   if (!/^[\x21-\x7e]{20,512}$/.test(key) || /["'`<>\\]/.test(key)) {
     return res.status(400).json({ error: 'Ez nem tűnik Gemini API kulcsnak (AIza… vagy AQ.… kezdetű kell).' });
   }
-  let models;
   try {
-    models = await gemini.listModels(key);
+    await gemini.listModels(key);
   } catch (e) {
     if (!(e instanceof gemini.GeminiError)) {
       return res.status(502).json({ error: `A szerver nem éri el a Google API-t (internet / DNS a Pi-n?): ${e.cause?.code || e.message}` });
@@ -243,17 +256,31 @@ app.put('/api/key', auth, wrap(async (req, res) => {
     // Ha a modell-lista nem engedélyezett a kulcsnak, egy rövid generálással ellenőrzünk.
     try {
       await gemini.ping(key, gemini.DEFAULT_TEXT_MODEL);
-      models = { text: [], tts: [] };
     } catch (e2) {
       return res.status(400).json({ error: `A Google elutasította a kulcsot (${e.status || e2.status}): ${e2.message || e.message}` });
     }
   }
-  const picked = gemini.pickModels(models);
   req.user.geminiKey = store.encrypt(key);
-  req.user.settings.textModel = picked.textModel;
-  req.user.settings.ttsModel = picked.ttsModel;
   store.save();
-  res.json({ ok: true, ...picked });
+  // elérhetőségi teszt: a legmagasabb működő modellek kiválasztása
+  let test = null;
+  try { test = await runModelTest(req.user, key); } catch (e) { test = { error: e.message }; }
+  res.json({ ok: true, test });
+}));
+
+async function runModelTest(user, key) {
+  const t = await gemini.testModels(key, WebSocket);
+  const s = user.settings;
+  if (t.pick.text) s.textModel = t.pick.text;
+  if (t.pick.tts) s.ttsModel = t.pick.tts;
+  if (t.pick.live) s.liveModel = t.pick.live;
+  s.modelTestAt = Date.now();
+  store.save();
+  return { pick: t.pick, report: t.report, counts: { text: t.models.text.length, tts: t.models.tts.length, live: t.models.live.length } };
+}
+
+app.post('/api/models/test', auth, needKey, wrap(async (req, res) => {
+  res.json(await runModelTest(req.user, req.key));
 }));
 
 app.delete('/api/key', auth, (req, res) => {
@@ -272,6 +299,7 @@ app.put('/api/settings', auth, (req, res) => {
   const modelId = (v) => (typeof v === 'string' && /^[\w.\-]{3,80}$/.test(v) ? v : null);
   if (modelId(b.textModel)) s.textModel = b.textModel;
   if (modelId(b.ttsModel)) s.ttsModel = b.ttsModel;
+  if (modelId(b.liveModel)) s.liveModel = b.liveModel;
   if (gemini.VOICES.includes(b.voice)) s.voice = b.voice;
   if (Number.isFinite(+b.dailyGoal)) s.dailyGoal = Math.max(3, Math.min(50, Math.round(+b.dailyGoal)));
   store.save();
@@ -413,4 +441,5 @@ app.use((err, req, res, _next) => {
   res.status(status).json({ error: msg });
 });
 
-app.listen(PORT, () => console.log(`Lépcsőfok Lite fut: http://0.0.0.0:${PORT}`));
+const server = app.listen(PORT, () => console.log(`Lépcsőfok Lite fut: http://0.0.0.0:${PORT}`));
+attachLive(server, { readSession, getScenarioTheme: (u) => themeOfDay(u.id) });

@@ -47,3 +47,12 @@ test('kulcs titkosítás oda-vissza', () => {
   assert.notEqual(enc, 'AIzaSyTEST');
   assert.equal(store.decrypt(enc), 'AIzaSyTEST');
 });
+
+test('modell-rangsor: magasabb verzió és pro előre, stabil a preview előtt', async () => {
+  const { rank } = await import('../src/gemini.js');
+  const ids = ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-3-flash-preview', 'gemini-2.5-flash-lite', 'gemini-3-pro-preview', 'gemini-3-pro'];
+  assert.deepEqual(rank(ids.map((id) => ({ id }))).map((m) => m.id),
+    ['gemini-3-pro', 'gemini-3-pro-preview', 'gemini-3-flash-preview', 'gemini-2.5-pro', 'gemini-2.5-flash', 'gemini-2.5-flash-lite']);
+  const live = ['gemini-2.5-flash-native-audio-preview-12-2025', 'gemini-4-live', 'gemini-3.8-live'];
+  assert.equal(rank(live.map((id) => ({ id })))[0].id, 'gemini-4-live');
+});

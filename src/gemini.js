@@ -3,6 +3,7 @@ const BASE = 'https://generativelanguage.googleapis.com/v1beta';
 
 export const DEFAULT_TEXT_MODEL = process.env.GEMINI_TEXT_MODEL || 'gemini-2.5-flash';
 export const DEFAULT_TTS_MODEL = process.env.GEMINI_TTS_MODEL || 'gemini-2.5-flash-preview-tts';
+export const DEFAULT_LIVE_MODEL = process.env.GEMINI_LIVE_MODEL || '';
 export const VOICES = ['Kore', 'Puck', 'Charon', 'Fenrir', 'Aoede', 'Leda', 'Orus', 'Zephyr', 'Callirrhoe', 'Iapetus', 'Algieba', 'Despina'];
 
 export class GeminiError extends Error {
@@ -114,14 +115,9 @@ export function pcmToWav(pcm, sampleRate = 24000, channels = 1, bits = 16) {
   return Buffer.concat([h, pcm]);
 }
 
-/** Minimális hívás a kulcs ellenőrzésére. */
-export async function ping(key, model) {
-  await call(key, model, { contents: [{ role: 'user', parts: [{ text: 'Say OK.' }] }], generationConfig: { maxOutputTokens: 5 } }, 20000);
-}
-
-/** A kulcshoz elérhető modellek listája (kulcs-ellenőrzésre is jó). */
+/** A kulcshoz elérhető modellek listája kategóriánként, rangsorolva (legjobb elöl). */
 export async function listModels(key) {
-  const out = [];
+  const all = [];
   let pageToken = '';
   for (let i = 0; i < 5; i++) {
     const url = `${BASE}/models?pageSize=200${pageToken ? `&pageToken=${pageToken}` : ''}`;
@@ -129,26 +125,83 @@ export async function listModels(key) {
     const json = await res.json().catch(() => ({}));
     if (!res.ok) throw new GeminiError(json?.error?.message || `HTTP ${res.status}`, res.status);
     for (const m of json.models || []) {
-      if ((m.supportedGenerationMethods || []).includes('generateContent')) {
-        out.push({ id: m.name.replace(/^models\//, ''), name: m.displayName || m.name });
-      }
+      all.push({ id: m.name.replace(/^models\//, ''), name: m.displayName || m.name, methods: m.supportedGenerationMethods || [] });
     }
     if (!json.nextPageToken) break;
     pageToken = encodeURIComponent(json.nextPageToken);
   }
-  const tts = out.filter((m) => /tts/i.test(m.id));
-  const text = out.filter((m) => /gemini/i.test(m.id) && !/tts|image|embedding|live|audio|robotics|computer-use/i.test(m.id));
-  return { text, tts };
+  const gen = (m) => m.methods.includes('generateContent');
+  const isLive = (m) => m.methods.includes('bidiGenerateContent') || /live|native-audio/i.test(m.id);
+  const text = all.filter((m) => gen(m) && /^gemini-/i.test(m.id) && !isLive(m)
+    && !/tts|image|embedding|audio|robotics|computer-use|translate|aqa|learnlm/i.test(m.id));
+  const tts = all.filter((m) => gen(m) && /tts/i.test(m.id));
+  const live = all.filter((m) => isLive(m) && !/translate|image|tts/i.test(m.id));
+  const strip = (l) => rank(l).map(({ id, name }) => ({ id, name }));
+  return { text: strip(text), tts: strip(tts), live: strip(live) };
 }
 
-/** Ésszerű alapértelmezett modell kiválasztása a listából. */
-export function pickModels(models) {
-  const has = (list, id) => list.some((m) => m.id === id);
-  const textModel = has(models.text, DEFAULT_TEXT_MODEL)
-    ? DEFAULT_TEXT_MODEL
-    : (models.text.find((m) => /flash/.test(m.id) && !/lite|preview|exp/.test(m.id)) || models.text.find((m) => /flash/.test(m.id)) || models.text[0])?.id;
-  const ttsModel = has(models.tts, DEFAULT_TTS_MODEL)
-    ? DEFAULT_TTS_MODEL
-    : (models.tts.find((m) => /flash/.test(m.id)) || models.tts[0])?.id;
-  return { textModel: textModel || DEFAULT_TEXT_MODEL, ttsModel: ttsModel || DEFAULT_TTS_MODEL };
+// Rangsor: magasabb verzió > pro > flash > lite; azonos szinten a stabil előzi az előzetest.
+function modelScore(id) {
+  const v = Number((id.match(/gemini-(\d+(?:\.\d+)?)/i) || [])[1]) || 0;
+  const tier = /pro/.test(id) ? 3 : /lite/.test(id) ? 1 : 2;
+  const stable = /preview|exp|experimental/.test(id) ? 0 : 1;
+  const latestAlias = /latest/.test(id) ? -0.5 : 0; // aliasok helyett konkrét változat
+  return v * 100 + tier * 10 + stable * 2 + latestAlias;
+}
+export function rank(list) {
+  return [...list].sort((a, b) => modelScore(b.id) - modelScore(a.id) || b.id.localeCompare(a.id));
+}
+
+/** Minimális hívás a kulcs ellenőrzésére. */
+export async function ping(key, model) {
+  await call(key, model, { contents: [{ role: 'user', parts: [{ text: 'Reply with OK.' }] }], generationConfig: { maxOutputTokens: 32 } }, 30000);
+}
+
+export const liveUrl = (key) =>
+  `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=${encodeURIComponent(key)}`;
+
+/** Live modell próbája: setup elküldése, setupComplete-re várás. */
+export function pingLive(key, model, WebSocketImpl, timeoutMs = 12000) {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocketImpl(liveUrl(key));
+    const done = (err) => { clearTimeout(t); try { ws.close(); } catch {} err ? reject(err) : resolve(); };
+    const t = setTimeout(() => done(new GeminiError('Időtúllépés (nincs setupComplete)', 504)), timeoutMs);
+    ws.on('open', () => ws.send(JSON.stringify({ setup: { model: `models/${model}`, generationConfig: { responseModalities: ['AUDIO'] } } })));
+    ws.on('message', (data) => {
+      try { if (JSON.parse(data.toString()).setupComplete) done(); } catch {}
+    });
+    ws.on('close', (code, reason) => done(new GeminiError(`${code} ${reason?.toString() || ''}`.trim(), code)));
+    ws.on('error', (e) => done(new GeminiError(e.message, 502)));
+  });
+}
+
+/**
+ * Elérhetőségi teszt: kategóriánként a rangsor elejéről indulva kipróbálja a modelleket,
+ * és az első (= legmagasabb) ténylegesen működőt választja. Visszaad: választás + napló.
+ */
+export async function testModels(key, WebSocketImpl, { maxPerKind = 6 } = {}) {
+  const models = await listModels(key);
+  const report = [];
+  const pick = {};
+  const tryKind = async (kind, list, fn) => {
+    for (const m of list.slice(0, maxPerKind)) {
+      const t0 = Date.now();
+      try {
+        await fn(m.id);
+        report.push({ kind, id: m.id, ok: true, ms: Date.now() - t0 });
+        pick[kind] = m.id;
+        return;
+      } catch (e) {
+        report.push({ kind, id: m.id, ok: false, error: String(e.message || e).slice(0, 160) });
+      }
+    }
+  };
+  await Promise.all([
+    tryKind('text', models.text, (id) => ping(key, id)),
+    tryKind('tts', models.tts, (id) => tts(key, id, 'Hi.')),
+    tryKind('live', models.live, (id) => pingLive(key, id, WebSocketImpl)),
+  ]);
+  const order = { text: 0, tts: 1, live: 2 };
+  report.sort((a, b) => order[a.kind] - order[b.kind]);
+  return { models, pick, report };
 }

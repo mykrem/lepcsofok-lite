@@ -12,7 +12,7 @@ const THEMES = [
   'emotions & personality', 'news & current topics', 'small talk', 'restaurants & cafés', 'doctor & pharmacy',
 ];
 
-function themeOfDay(userId) {
+export function themeOfDay(userId) {
   const h = crypto.createHash('sha256').update(new Date().toISOString().slice(0, 10) + userId).digest();
   return THEMES[h[0] % THEMES.length];
 }

@@ -8,28 +8,10 @@ services:
     environment:
       DATA_DIR: /data
     ports:
+      # cloudflared (a Pi-n) erre mutasson: http://localhost:3000
       - "${PORT:-3000}:3000"
     volumes:
       - lepcsofok-data:/data
 
-  # Opcionális automatikus HTTPS (Let's Encrypt) saját domainhez:
-  #   DOMAIN=angol.example.com a .env-ben, majd: docker compose --profile https up -d
-  caddy:
-    image: caddy:2-alpine
-    profiles: ["https"]
-    restart: unless-stopped
-    depends_on: [app]
-    environment:
-      DOMAIN: ${DOMAIN:-localhost}
-    ports:
-      - "80:80"
-      - "443:443"
-    volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile:ro
-      - caddy-data:/data
-      - caddy-config:/config
-
 volumes:
   lepcsofok-data:
-  caddy-data:
-  caddy-config:

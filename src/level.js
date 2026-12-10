@@ -33,13 +33,13 @@ export function normTopic(t) {
 }
 
 /** Egy megoldott feladat eredményének rögzítése. score: 0..1 */
-export function recordResult(user, { skill, type, difficulty, score, topic }) {
+export function recordResult(user, { skill, type, difficulty, score, topic, weight = 1 }) {
   if (!SKILLS.includes(skill)) skill = 'grammar';
   const d = clamp(Number(difficulty) || 150, 0, 600);
   const s = clamp(Number(score) || 0, 0, 1);
   const rt = user.ratings[skill];
   const before = rt.r;
-  rt.r = clamp(rt.r + kFactor(rt.n) * (s - expected(rt.r, d)), 0, 600);
+  rt.r = clamp(rt.r + kFactor(rt.n) * weight * (s - expected(rt.r, d)), 0, 600);
   rt.n += 1;
 
   const tp = normTopic(topic);

@@ -4,6 +4,8 @@ Egyszerű, önállóan hosztolható angol tanuló app. **Passkey-jel** lépsz be
 
 - 🔑 **Passkey belépés** e-mail nélkül (ujjlenyomat, arc, PIN, telefon QR-kóddal)
 - ✨ **Napi AI-feladatok** (Gemini): nyelvtan, szókincs, fordítás, hallás utáni értés, beszéd
+- 🎧 **Élő beszélgetés (Gemini Live)**: valós idejű hangos beszélgetés AI tanárral, szerepjátékokkal; a végén értékelés, ami beszámít a szintbe
+- 🧪 **Modell-teszt**: kategóriánként (szöveg, felolvasás, Live) kipróbálja a kulcsodhoz elérhető modelleket, és a legmagasabb működőt választja
 - 🔊 **Gemini hangmodellek**: felolvasás TTS-sel (párbeszédeknél két hanggal), a kiejtésedet pedig a Gemini hangértése értékeli
 - 📈 **Szintbecslés** skill-enként (Elo-szerű, 0–600 skála ↔ CEFR), gyenge pontok követése; a következő feladatok ezekre fókuszálnak
 - 🗑️ **Nincs tárolt feladat**: minden feladat menet közben készül és csak a böngésző memóriájában él; a szerver csak az eredményeidet és a szintbecslést tárolja
@@ -19,26 +21,24 @@ curl -fsSL https://raw.githubusercontent.com/mykrem/lepcsofok-lite/main/install.
 
 A script szükség esetén telepíti a Dockert, letölti a repót a `~/lepcsofok-lite` mappába, és elindítja a konténert. Ugyanez a parancs **frissít** is.
 
-### HTTPS – a passkey-hez kell!
+### HTTPS – cloudflared tunnel
 
-A böngészők passkey-t csak **biztonságos kapcsolaton és domain néven** engednek (IP-címen nem), kivéve a `localhost`-ot. Válassz egyet:
+A böngészők passkey-t csak **HTTPS-en és domain néven** engednek (kivéve `localhost`). A HTTPS-t a **Cloudflare Tunnel** (cloudflared) adja, külön proxy konténer nem kell. A tunnel ingress szabálya mutasson az appra:
 
-1. **Saját domain + automatikus HTTPS** (a domain mutasson a Pi-re, a 80/443-as port legyen nyitva):
-   ```bash
-   curl -fsSL https://raw.githubusercontent.com/mykrem/lepcsofok-lite/main/install.sh | DOMAIN=angol.example.com bash
-   ```
-   Ilyenkor egy Caddy konténer Let's Encrypt tanúsítványt kér.
-2. **Tailscale** (nem kell portot nyitni, csak a saját eszközeidről érhető el):
-   ```bash
-   sudo tailscale serve --bg 3000
-   ```
-   Ezután: `https://<pi-neve>.<tailnet>.ts.net`
-3. **Cloudflare Tunnel**: irányítsd a tunnelt a `http://localhost:3000`-ra.
+```yaml
+ingress:
+  - hostname: angol.example.com
+    service: http://localhost:3000
+  - service: http_status:404
+```
+
+(Vagy a Cloudflare Zero Trust felületén: *Public hostname* → `HTTP` → `localhost:3000`.) A WebSocket (élő beszélgetés) a tunnelen alapból működik.
+Ha a cloudflared is Docker-konténerben fut, a service legyen `http://<pi-ip>:3000` vagy közös Docker hálózaton `http://lepcsofok-lite:3000`.
 
 ### Első lépések
 
 1. Nyisd meg az oldalt, adj meg egy becenevet, és hozz létre passkey-t.
-2. A Beállításokban add meg a Gemini API kulcsodat (ingyen: <https://aistudio.google.com/apikey>). A kulcs a szerveren AES-256-GCM-mel titkosítva tárolódik.
+2. A Beállításokban add meg a Gemini API kulcsodat (ingyen: <https://aistudio.google.com/apikey>; az új `AQ.…` és a régi `AIza…` formátum is jó). A kulcs a szerveren AES-256-GCM-mel titkosítva tárolódik. Mentéskor lefut a modell-teszt, ami a legmagasabb működő modelleket választja ki (később a „🧪 Modellek tesztelése” gombbal újrafuttatható).
 3. „Mai adag generálása” – és indulhat a tanulás.
 4. Ha már létrehoztad a fiókodat, a `.env`-ben állítsd `ALLOW_SIGNUP=false`-ra, majd `docker compose up -d`.
 
@@ -46,7 +46,9 @@ A böngészők passkey-t csak **biztonságos kapcsolaton és domain néven** eng
 
 | Rész | Megoldás |
 |---|---|
-| Feladatgenerálás | `gemini-2.5-flash` (állítható) JSON módban; a szerver megtervezi, melyik készségből milyen nehézségű feladat kell, a Gemini kitölti |
+| Feladatgenerálás | a modell-teszt által választott szöveges modell JSON módban; a szerver megtervezi, melyik készségből milyen nehézségű feladat kell, a Gemini kitölti |
+| Élő beszélgetés | Gemini Live (pl. `gemini-4-live`, a modell-teszt választja) WebSocketen; a böngésző a Pi-hez csatlakozik, a Pi tartja a Gemini kapcsolatot, így a kulcs nem kerül a böngészőbe. Mikrofon: 16 kHz PCM, válasz: 24 kHz PCM, élő átirat mindkét oldalról. A végén a szöveges modell értékeli (beszéd, nyelvtan, szókincs) |
+| Modell-teszt | a `models` listát kategóriákra bontja, rangsorolja (verzió > pro > flash > lite, stabil > preview), és felülről lefelé ténylegesen kipróbálja: szöveg-generálás, TTS-hívás, Live `setupComplete` |
 | Felolvasás | `gemini-2.5-flash-preview-tts` (állítható), 12 választható hang, párbeszédnél többhangos TTS; hiba esetén a böngésző beszédszintézise |
 | Beszédértékelés | a böngésző felvételét 16 kHz-es WAV-ként a Gemini kapja, átírja és értékeli (tartalom, nyelvtan, kiejtés) |
 | Fordítás / szabad válasz | a Gemini pontozza, javítja és megnevezi a hibatípust |
