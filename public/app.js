@@ -1088,6 +1088,38 @@ function installCard() {
   return `<div class="card"><div class="install-hint"><img src="/icons/icon-192.png" alt=""><div><h3 style="margin:0">Lépcsőfok alkalmazás</h3>${body}</div></div></div>`;
 }
 
+// ---------- frissítés-figyelő: ha a szerveren új verzió fut, banner kér frissítést ----------
+const LOADED_VERSION = new URL(import.meta.url).searchParams.get('v');
+let updateShown = false;
+async function checkForUpdate() {
+  if (updateShown || !LOADED_VERSION || !navigator.onLine) return;
+  try {
+    const r = await fetch('/api/version', { cache: 'no-store' });
+    const { version } = await r.json();
+    if (version && version !== LOADED_VERSION) showUpdateBanner(version);
+  } catch {}
+}
+function showUpdateBanner(version) {
+  updateShown = true;
+  const b = document.createElement('div');
+  b.className = 'update-banner';
+  b.setAttribute('role', 'status');
+  b.innerHTML = `<span>🔄 Új verzió érhető el <code>${esc(version)}</code></span>
+    <button class="btn primary" id="doUpdate">Frissítés</button><button class="btn" id="laterUpdate" aria-label="Később">✕</button>`;
+  document.body.appendChild(b);
+  $('#doUpdate').onclick = async () => {
+    if (live) { if (!confirm('Folyamatban lévő beszélgetés megszakad. Frissítesz?')) return; }
+    else if (batch && batch.idx < batch.tasks.length && batch.idx > 0 && !confirm('A megkezdett feladatsor elvész (az eredményeid megmaradnak). Frissítesz?')) return;
+    try { const reg = await navigator.serviceWorker?.getRegistration(); await reg?.update(); } catch {}
+    location.reload();
+  };
+  $('#laterUpdate').onclick = () => { b.remove(); setTimeout(() => { updateShown = false; }, 30 * 60e3); };
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkForUpdate(); });
+window.addEventListener('online', checkForUpdate);
+setInterval(checkForUpdate, 5 * 60e3);
+setTimeout(checkForUpdate, 5000);
+
 // mobil: gépelés közben az alsó menü elrejtése (csak a fókusz számít, a képernyőméret nem)
 const isTypingField = (el) => el && el.matches && el.matches('input:not([type=button]):not([type=checkbox]):not([type=radio]), textarea');
 document.addEventListener('focusin', (e) => { if (!canAutoFocus && isTypingField(e.target)) document.body.classList.add('typing'); });

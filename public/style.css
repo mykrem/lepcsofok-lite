@@ -163,3 +163,11 @@ nav button .ico { margin-right: 6px; }
 @media (display-mode: standalone) {
   .top { padding-top: calc(10px + env(safe-area-inset-top)); }
 }
+
+/* frissítés banner */
+.update-banner { position: fixed; z-index: 50; left: 50%; transform: translateX(-50%);
+  top: calc(8px + env(safe-area-inset-top)); width: min(560px, calc(100% - 16px));
+  display: flex; align-items: center; gap: 8px; padding: 8px 8px 8px 14px; border-radius: 14px;
+  background: var(--card); border: 1px solid var(--brand); box-shadow: 0 8px 28px rgba(0,0,0,.25); }
+.update-banner span { flex: 1; font-size: .92rem; }
+.update-banner .btn { min-height: 40px; padding: 6px 12px; flex: none; }
