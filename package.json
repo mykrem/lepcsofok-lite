@@ -1,0 +1,19 @@
+{
+  "name": "lepcsofok-lite",
+  "version": "1.0.0",
+  "description": "Egyszerű, AI-alapú angol tanuló app passkey belépéssel és Gemini hangmodellekkel.",
+  "main": "src/server.js",
+  "type": "module",
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test test/*.test.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "@simplewebauthn/server": "^13.1.1",
+    "express": "^4.21.2"
+  }
+}

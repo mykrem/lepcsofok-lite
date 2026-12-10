@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="hu">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#1d4ed8">
+  <title>Lépcsőfok Lite</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%231d4ed8'/%3E%3Cpath d='M6 25h6v-6h6v-6h6V7h2v20H6z' fill='white'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="top" id="top" hidden>
+    <div class="brand"><span class="logo"></span>Lépcsőfok <small>lite</small></div>
+    <nav>
+      <button data-view="today" class="active">Mai feladatok</button>
+      <button data-view="progress">Haladás</button>
+      <button data-view="settings">Beállítások</button>
+    </nav>
+    <div class="lvl" id="lvlBadge"></div>
+  </header>
+  <main id="app"><div class="center muted">Betöltés…</div></main>
+  <div id="toast" class="toast" hidden></div>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
