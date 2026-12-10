@@ -53,14 +53,29 @@ export function parseJson(text) {
 }
 
 /** JSON választ kér a szöveges modelltől. parts: Gemini "parts" tömb (szöveg és/vagy inlineData). */
+// Átmeneti / modell-specifikus hibák, amiknél érdemes a következő (tartalék) modellel próbálkozni
+const retriable = (e) => e instanceof GeminiError && ([429, 500, 503, 504, 404].includes(e.status) || /no longer available|overloaded|high demand/i.test(e.message));
+
+/** JSON választ kér a szöveges modelltől. model lehet tömb is: sorban próbálja, ha túlterhelt / kvóta. */
 export async function generateJson(key, model, parts, { temperature = 0.9, system } = {}) {
   const body = {
     contents: [{ role: 'user', parts }],
     generationConfig: { responseMimeType: 'application/json', temperature },
   };
   if (system) body.systemInstruction = { parts: [{ text: system }] };
-  const json = await call(key, model, body);
-  return parseJson(extractText(json));
+  const models = [...new Set([model].flat().filter(Boolean))];
+  let last;
+  for (const m of models) {
+    try {
+      const json = await call(key, m, body);
+      return parseJson(extractText(json));
+    } catch (e) {
+      last = e;
+      if (!retriable(e)) throw e;
+      console.warn(`[gemini] ${m} nem elérhető (${e.status}), következő modell…`);
+    }
+  }
+  throw last;
 }
 
 /**
@@ -80,13 +95,39 @@ export async function tts(key, model, text, { voice = 'Kore', speakers = [] } = 
   } else {
     speechConfig.voiceConfig = { prebuiltVoiceConfig: { voiceName: voice } };
   }
-  const prompt = speakers.length >= 2
-    ? `TTS the following conversation in natural, clear English at a learner-friendly pace:\n${text}`
-    : `Read aloud in natural, clear English at a learner-friendly pace:\n${text}`;
-  const json = await call(key, model, {
-    contents: [{ role: 'user', parts: [{ text: prompt }] }],
-    generationConfig: { responseModalities: ['AUDIO'], speechConfig },
-  });
+  const generationConfig = { responseModalities: ['AUDIO'], speechConfig };
+  let json;
+  if (speakers.length >= 2) {
+    // Újabb TTS modellek: minden megszólalás külön rész, speechMetadata.speaker jelöléssel
+    // A beszélő-jelölések soron belül is lehetnek ("A: ... B: ..."), ezért a jelölések mentén vágunk.
+    const marker = new RegExp(`(?:^|\\s)(${speakers.map((s) => s.replace(/\W/g, '')).join('|')})\\s*:\\s*`, 'g');
+    const pieces = text.split(marker); // [előtte, beszélő, szöveg, beszélő, szöveg, ...]
+    const turns = [];
+    for (let i = 1; i < pieces.length; i += 2) {
+      const t = (pieces[i + 1] || '').trim();
+      if (t) turns.push({ text: t, speechMetadata: { speaker: pieces[i] } });
+    }
+    if (!turns.length) turns.push({ text, speechMetadata: { speaker: speakers[0] } });
+    text = turns.map((t) => `${t.speechMetadata.speaker}: ${t.text}`).join('\n');
+    const attempts = [
+      () => call(key, model, { contents: [{ role: 'user', parts: turns }], generationConfig }),
+      // régebbi modellek: egy szövegrész "A: ... B: ..." formában
+      () => call(key, model, { contents: [{ role: 'user', parts: [{ text: `TTS the following conversation between ${speakers.join(' and ')}:\n${text}` }] }], generationConfig }),
+      // végső tartalék: egy hanggal, beszélő-jelölések nélkül
+      () => call(key, model, {
+        contents: [{ role: 'user', parts: [{ text: text.replace(/^\s*[A-Za-z]{1,12}\s*:\s*/gm, '') }] }],
+        generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } } },
+      }),
+    ];
+    let last;
+    for (const a of attempts) {
+      try { json = await a(); break; } catch (e) { last = e; if (e.status === 429) throw e; }
+    }
+    if (!json) throw last;
+  } else {
+    // csak a szöveg: az újabb modellek az utasítást is felolvasnák
+    json = await call(key, model, { contents: [{ role: 'user', parts: [{ text }] }], generationConfig });
+  }
   const part = (json?.candidates?.[0]?.content?.parts || []).find((p) => p.inlineData?.data);
   if (!part) throw new GeminiError('A TTS modell nem adott vissza hangot.', 502);
   const mime = part.inlineData.mimeType || '';
@@ -133,7 +174,7 @@ export async function listModels(key) {
   const gen = (m) => m.methods.includes('generateContent');
   const isLive = (m) => m.methods.includes('bidiGenerateContent') || /live|native-audio/i.test(m.id);
   const text = all.filter((m) => gen(m) && /^gemini-/i.test(m.id) && !isLive(m)
-    && !/tts|image|embedding|audio|robotics|computer-use|translate|aqa|learnlm/i.test(m.id));
+    && !/tts|image|embedding|audio|robotics|computer-use|translate|transcribe|aqa|learnlm/i.test(m.id));
   const tts = all.filter((m) => gen(m) && /tts/i.test(m.id));
   const live = all.filter((m) => isLive(m) && !/translate|image|tts/i.test(m.id));
   const strip = (l) => rank(l).map(({ id, name }) => ({ id, name }));
@@ -179,25 +220,28 @@ export function pingLive(key, model, WebSocketImpl, timeoutMs = 12000) {
  * Elérhetőségi teszt: kategóriánként a rangsor elejéről indulva kipróbálja a modelleket,
  * és az első (= legmagasabb) ténylegesen működőt választja. Visszaad: választás + napló.
  */
-export async function testModels(key, WebSocketImpl, { maxPerKind = 6 } = {}) {
+export async function testModels(key, WebSocketImpl, { maxPerKind = 20, wantText = 3 } = {}) {
   const models = await listModels(key);
   const report = [];
   const pick = {};
-  const tryKind = async (kind, list, fn) => {
+  const tryKind = async (kind, list, fn, want = 1) => {
+    const ok = [];
     for (const m of list.slice(0, maxPerKind)) {
       const t0 = Date.now();
       try {
         await fn(m.id);
         report.push({ kind, id: m.id, ok: true, ms: Date.now() - t0 });
-        pick[kind] = m.id;
-        return;
+        ok.push(m.id);
+        pick[kind] = ok[0];
+        if (kind === 'text') pick.textFallbacks = ok.slice(1);
+        if (ok.length >= want) return;
       } catch (e) {
         report.push({ kind, id: m.id, ok: false, error: String(e.message || e).slice(0, 160) });
       }
     }
   };
   await Promise.all([
-    tryKind('text', models.text, (id) => ping(key, id)),
+    tryKind('text', models.text, (id) => ping(key, id), wantText),
     tryKind('tts', models.tts, (id) => tts(key, id, 'Hi.')),
     tryKind('live', models.live, (id) => pingLive(key, id, WebSocketImpl)),
   ]);

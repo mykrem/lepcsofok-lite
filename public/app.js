@@ -644,9 +644,10 @@ async function viewSettings() {
       } catch (e) { toast(e.message); }
     };
     $('#testVoice').onclick = async (e) => {
+      const btn = e.currentTarget; // await után az e.currentTarget már null
       await api('/api/settings', { method: 'PUT', body: collect() }).then((r) => (me.settings = r.settings)).catch(() => {});
       ttsCache.clear();
-      playTts("Hello! Let's practise some English together today.", [], e.currentTarget);
+      playTts("Hello! Let's practise some English together today.", [], btn);
     };
   }
   $('#addPk').onclick = async () => {

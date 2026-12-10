@@ -153,7 +153,13 @@ export function attachLive(server, { readSession, getScenarioTheme }) {
       if (ri && upstream.readyState === WebSocket.OPEN) {
         const clean = {};
         if (ri.audio?.data) clean.audio = { data: String(ri.audio.data), mimeType: 'audio/pcm;rate=16000' };
-        if (typeof ri.text === 'string') clean.text = ri.text.slice(0, 1000);
+        if (typeof ri.text === 'string') {
+          clean.text = ri.text.slice(0, 1000);
+          // a gépelt szöveget a Gemini nem írja át, ezért mi tesszük az átiratba
+          closeTurns();
+          addText('user', clean.text);
+          closeTurns();
+        }
         if (ri.audioStreamEnd) clean.audioStreamEnd = true;
         if (Object.keys(clean).length) upstream.send(JSON.stringify({ realtimeInput: clean }));
       }
@@ -173,7 +179,7 @@ export function attachLive(server, { readSession, getScenarioTheme }) {
       }
       send({ type: 'grading' });
       try {
-        const textModel = user.settings.textModel || gemini.DEFAULT_TEXT_MODEL;
+        const textModel = [user.settings.textModel || gemini.DEFAULT_TEXT_MODEL, ...(user.settings.textFallbacks || [])];
         const g = await gradeConversation(key, textModel, user, lines);
         const sp = user.ratings.speaking.r;
         const est = Math.max(0, Math.min(600, Number(g.estimated_level) || sp));

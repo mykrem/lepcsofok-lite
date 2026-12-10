@@ -87,7 +87,8 @@ function needKey(req, res, next) {
   const key = store.decrypt(req.user.geminiKey);
   if (!key) return res.status(400).json({ error: 'Előbb add meg a Gemini API kulcsodat a Beállításokban.', code: 'NO_KEY' });
   req.key = key;
-  req.textModel = req.user.settings.textModel || gemini.DEFAULT_TEXT_MODEL;
+  // választott modell + a teszt által talált tartalékok (túlterhelés / kvóta esetén)
+  req.textModel = [req.user.settings.textModel || gemini.DEFAULT_TEXT_MODEL, ...(req.user.settings.textFallbacks || [])];
   req.ttsModel = req.user.settings.ttsModel || gemini.DEFAULT_TTS_MODEL;
   next();
 }
@@ -272,7 +273,7 @@ app.put('/api/key', auth, wrap(async (req, res) => {
 async function runModelTest(user, key) {
   const t = await gemini.testModels(key, WebSocket);
   const s = user.settings;
-  if (t.pick.text) s.textModel = t.pick.text;
+  if (t.pick.text) { s.textModel = t.pick.text; s.textFallbacks = t.pick.textFallbacks || []; }
   if (t.pick.tts) s.ttsModel = t.pick.tts;
   if (t.pick.live) s.liveModel = t.pick.live;
   s.modelTestAt = Date.now();
@@ -298,7 +299,7 @@ app.put('/api/settings', auth, (req, res) => {
   const s = req.user.settings;
   const b = req.body || {};
   const modelId = (v) => (typeof v === 'string' && /^[\w.\-]{3,80}$/.test(v) ? v : null);
-  if (modelId(b.textModel)) s.textModel = b.textModel;
+  if (modelId(b.textModel) && b.textModel !== s.textModel) { s.textModel = b.textModel; s.textFallbacks = (s.textFallbacks || []).filter((m) => m !== b.textModel); }
   if (modelId(b.ttsModel)) s.ttsModel = b.ttsModel;
   if (modelId(b.liveModel)) s.liveModel = b.liveModel;
   if (gemini.VOICES.includes(b.voice)) s.voice = b.voice;
