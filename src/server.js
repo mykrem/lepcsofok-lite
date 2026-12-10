@@ -29,7 +29,8 @@ app.use((req, res, next) => {
   res.set('X-Frame-Options', 'DENY');
   next();
 });
-app.use(express.static(path.join(__dirname, '..', 'public'), { maxAge: '1h' }));
+// no-cache: frissítés után a böngésző azonnal az új fájlokat kapja (ETag-gel olcsó)
+app.use(express.static(path.join(__dirname, '..', 'public'), { setHeaders: (res) => res.set('Cache-Control', 'no-cache') }));
 
 // ---------- segédek ----------
 function cookies(req) {
