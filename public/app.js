@@ -347,7 +347,8 @@ async function playTts(text, speakers, btn) {
     ttsCache.set(key, url);
     holder.innerHTML = `<audio controls autoplay src="${url}"></audio>`;
   } catch (e) {
-    toast(`Gemini TTS nem elérhető (${e.message}). Böngésző hangját használom.`, 6000);
+    holder.innerHTML = `<div class="feedback bad small">Gemini felolvasás hiba${e.status ? ` (${e.status})` : ''}: ${esc(e.message)}<br>
+      Modell: <code>${esc(me.settings.ttsModel)}</code> — próbáld a „🧪 Modellek tesztelése” gombot. Addig a böngésző saját hangja olvas fel.</div>`;
     speakFallback(text);
   } finally {
     btn.disabled = false;
