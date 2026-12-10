@@ -95,7 +95,8 @@ export function streak(user, goal) {
 }
 
 /** Feladat-terv a mai adaghoz: a gyengébb skillek több feladatot kapnak. */
-export function planBatch(user, size = 8) {
+export function planBatch(user, size = 8, { conversation = false } = {}) {
+  if (conversation) size -= 1; // az utolsó helyre élő beszélgetés kerül
   const r = user.ratings;
   const avg = overall(user);
   // súly: minél gyengébb a skill az átlaghoz képest, annál több feladat
@@ -115,11 +116,14 @@ export function planBatch(user, size = 8) {
     writing: () => 'translate',
   };
   // nehézség: a jelenlegi szint körül, enyhén felfelé húzva (tanulási zóna)
-  return shuffle(slots).map((skill) => ({
+  const plan = shuffle(slots).map((skill) => ({
     skill,
     type: typeFor[skill](),
     difficulty: Math.round(clamp(r[skill].r + 15 + (Math.random() * 80 - 40), 10, 590)),
   }));
+  // a nap zárófeladata: rövid élő beszélgetés (Gemini Live)
+  if (conversation) plan.push({ skill: 'speaking', type: 'conversation', difficulty: Math.round(clamp(r.speaking.r + 20, 10, 590)) });
+  return plan;
 }
 
 function shuffle(a) {

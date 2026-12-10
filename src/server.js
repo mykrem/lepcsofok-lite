@@ -345,7 +345,8 @@ app.post('/api/reset-progress', auth, (req, res) => {
 // ---------- feladatok (nem tárolódnak) ----------
 app.post('/api/tasks', auth, needKey, wrap(async (req, res) => {
   const size = Math.max(4, Math.min(12, Number(req.body?.size) || 8));
-  res.json(await generateBatch(req.user, req.key, req.textModel, size));
+  const conversation = !!req.user.settings.liveModel && req.body?.conversation !== false;
+  res.json(await generateBatch(req.user, req.key, req.textModel, size, { conversation }));
 }));
 
 app.post('/api/tts', auth, needKey, wrap(async (req, res) => {

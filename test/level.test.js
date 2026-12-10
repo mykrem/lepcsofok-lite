@@ -56,3 +56,11 @@ test('modell-rangsor: magasabb verzió és pro előre, stabil a preview előtt',
   const live = ['gemini-2.5-flash-native-audio-preview-12-2025', 'gemini-4-live', 'gemini-3.8-live'];
   assert.equal(rank(live.map((id) => ({ id })))[0].id, 'gemini-4-live');
 });
+
+test('feladatterv beszélgetéssel: 8 elem, az utolsó élő beszélgetés', () => {
+  const u = store.createUser('beszel');
+  const plan = level.planBatch(u, 8, { conversation: true });
+  assert.equal(plan.length, 8);
+  assert.equal(plan.at(-1).type, 'conversation');
+  assert.equal(plan.filter((p) => p.type === 'conversation').length, 1);
+});

@@ -28,11 +28,12 @@ const TYPE_SPECS = {
   gap: `"gap": {"type":"gap","skill":..,"topic":"...","instruction_hu":"...","sentence":"English sentence with exactly one ___ gap","hint":"base word or Hungarian hint in brackets, may be empty","answer":"the expected word(s)","alternatives":["other fully correct fillers"],"explanation_hu":"..."}`,
   translate: `"translate": {"type":"translate","skill":"writing","topic":"...","instruction_hu":"...","source_hu":"1-2 Hungarian sentences to translate into English","reference_en":"a good English translation"}`,
   listening: `"listening": {"type":"listening","skill":"listening","topic":"...","instruction_hu":"...","script":"English text to be read aloud by TTS (monologue, or dialogue: each line on its own line separated by \n, prefixed 'A:' or 'B:'), 2-8 sentences depending on level","speakers":[] or ["A","B"],"question":"English comprehension question","options":["4 options"],"answer_index":0-3,"explanation_hu":"..."}`,
+  conversation: `"conversation": {"type":"conversation","skill":"speaking","topic":"short English label of the main language point to elicit","instruction_hu":"1-2 Hungarian sentences: the situation and who the learner is","goal_hu":"what the learner must achieve in the conversation, 1 Hungarian sentence","scenario_en":"instructions for an AI voice tutor doing a 2-3 minute role-play: who the tutor plays, the situation, what the learner must achieve, and 1-2 language points (preferably the learner's weak points) the tutor should create chances to use; end the role-play naturally when the goal is reached"}`,
   speaking: `"speaking": {"type":"speaking","skill":"speaking","topic":"...","instruction_hu":"what to say, in Hungarian","prompt_en":"the English question / situation / sentence to read or answer","mode":"read_aloud" or "answer","sample_answer":"a model answer in English"}`,
 };
 
-export async function generateBatch(user, key, model, size = 8) {
-  const plan = planBatch(user, size);
+export async function generateBatch(user, key, model, size = 8, { conversation = false } = {}) {
+  const plan = planBatch(user, size, { conversation });
   const weak = weakTopics(user, 6);
   const recent = recentTopics(user, 30);
   const theme = themeOfDay(user.id);
@@ -73,6 +74,7 @@ function valid(t) {
     case 'translate': return !!t.source_hu;
     case 'listening': return !!t.script && !!t.question && opts(t.options);
     case 'speaking': return !!t.prompt_en;
+    case 'conversation': return typeof t.scenario_en === 'string' && t.scenario_en.length > 20;
     default: return false;
   }
 }

@@ -7,6 +7,7 @@ import * as store from './store.js';
 import { cefr, weakTopics, recordResult, overall, normTopic } from './level.js';
 
 const MAX_SESSION_MS = 12 * 60e3;
+const MAX_TASK_MS = 6 * 60e3; // napi feladatként futó beszélgetés
 
 export const SCENARIOS = {
   free: 'A friendly free conversation about the learner\'s day, hobbies and plans.',
@@ -19,7 +20,7 @@ export const SCENARIOS = {
   opinion: 'Discussion: ask the learner\'s opinion on an interesting everyday topic and ask follow-up "why" questions.',
 };
 
-function systemInstruction(user, scenarioText) {
+function systemInstruction(user, scenarioText, taskMode = false) {
   const sp = Math.round(user.ratings.speaking.r);
   const weak = weakTopics(user, 5).map((w) => w.topic);
   return `You are "Lépcső", a warm, patient English speaking tutor for a Hungarian native speaker.
@@ -31,7 +32,8 @@ Rules:
 - When the learner makes an important mistake, briefly recast it correctly in your reply ("Oh, you went there yesterday? ...") — don't lecture.
 - If the learner is stuck or asks in Hungarian, give a very short hint (you may use one Hungarian word), then continue in English.
 ${weak.length ? `- Naturally create chances to practise these weak points: ${weak.join(', ')}.` : ''}
-- Start right away: greet the learner briefly and open the scenario.`;
+- Start right away: greet the learner briefly and open the scenario.${taskMode ? `
+- This is a short graded speaking task (about 2-3 minutes). When the learner has reached the goal, or after about 8 exchanges, wrap up politely in one sentence and say goodbye.` : ''}`;
 }
 
 async function gradeConversation(key, model, user, lines) {
@@ -83,6 +85,8 @@ export function attachLive(server, { readSession, getScenarioTheme }) {
     let scenarioText = SCENARIOS[scenarioId];
     if (scenarioId === 'theme') scenarioText = `A relaxed conversation about today's theme: "${getScenarioTheme(user)}".`;
     if (scenarioId === 'custom') scenarioText = `Role-play / topic chosen by the learner: "${String(params.get('custom') || '').slice(0, 300)}"`;
+    const taskMode = params.get('mode') === 'task';
+    if (scenarioId === 'task') scenarioText = String(params.get('custom') || '').slice(0, 1500) || SCENARIOS.free;
     if (!scenarioText) scenarioText = SCENARIOS.free;
 
     const lines = []; // {who, text}
@@ -97,7 +101,8 @@ export function attachLive(server, { readSession, getScenarioTheme }) {
     const started = Date.now();
     let finished = false;
     const upstream = new WebSocket(gemini.liveUrl(key));
-    const timer = setTimeout(() => finish('Elérted a maximális beszélgetési időt.'), MAX_SESSION_MS);
+    const maxMs = taskMode ? MAX_TASK_MS : MAX_SESSION_MS;
+    const timer = setTimeout(() => finish('Elérted a maximális beszélgetési időt.'), maxMs);
 
     upstream.on('open', () => {
       upstream.send(JSON.stringify({
@@ -107,7 +112,7 @@ export function attachLive(server, { readSession, getScenarioTheme }) {
             responseModalities: ['AUDIO'],
             speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: user.settings.voice || 'Kore' } } },
           },
-          systemInstruction: { parts: [{ text: systemInstruction(user, scenarioText) }] },
+          systemInstruction: { parts: [{ text: systemInstruction(user, scenarioText, taskMode) }] },
           inputAudioTranscription: {},
           outputAudioTranscription: {},
         },
@@ -119,7 +124,7 @@ export function attachLive(server, { readSession, getScenarioTheme }) {
       let msg;
       try { msg = JSON.parse(text); } catch { return; }
       if (msg.setupComplete) {
-        send({ type: 'ready', model, maxMs: MAX_SESSION_MS });
+        send({ type: 'ready', model, maxMs });
         // a tutor kezdjen
         upstream.send(JSON.stringify({ realtimeInput: { text: 'Hi! Please start our conversation now.' } }));
         return;

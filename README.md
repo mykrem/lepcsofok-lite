@@ -4,6 +4,8 @@ Egyszerű, önállóan hosztolható angol tanuló app. **Passkey-jel** lépsz be
 
 - 🔑 **Passkey belépés** e-mail nélkül (ujjlenyomat, arc, PIN, telefon QR-kóddal)
 - ✨ **Napi AI-feladatok** (Gemini): nyelvtan, szókincs, fordítás, hallás utáni értés, beszéd
+- 📱 **Mobilbarát, telepíthető (PWA)**: alsó navigációs sáv, saját ikon és név a kezdőképernyőn (Android: ⋮ → Alkalmazás telepítése; iPhone: Megosztás → Főképernyőhöz adás)
+- 🗣️ **Beszélgetés a napi feladatok között**: minden adag zárófeladata egy 2–3 perces élő szerepjáték, amit az AI a gyenge pontjaidra szab
 - 🎧 **Élő beszélgetés (Gemini Live)**: valós idejű hangos beszélgetés AI tanárral, szerepjátékokkal; a végén értékelés, ami beszámít a szintbe
 - 🧪 **Modell-teszt**: kategóriánként (szöveg, felolvasás, Live) kipróbálja a kulcsodhoz elérhető modelleket, és a legmagasabb működőt választja
 - 🔊 **Gemini hangmodellek**: felolvasás TTS-sel (párbeszédeknél két hanggal), a kiejtésedet pedig a Gemini hangértése értékeli
