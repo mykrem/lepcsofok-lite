@@ -148,7 +148,6 @@ function go(view) {
   if (live && live.view !== view) stopLive(true);
   currentView = view;
   window.scrollTo(0, 0);
-  app.scrollTop = 0;
   ({ today: viewToday, live: viewLive, progress: viewProgress, settings: viewSettings })[view]();
 }
 document.querySelectorAll('nav button').forEach((b) => (b.onclick = () => go(b.dataset.view)));
@@ -242,7 +241,7 @@ function showFeedback(score, html, res) {
       <div class="small" style="margin-top:6px">${deltaText(res?.change)}</div>
     </div>
     <div class="row" style="margin-top:12px"><button class="btn primary" id="next">Következő →</button></div>`;
-  $('#next').onclick = () => { batch.idx++; viewToday(); app.scrollTop = 0; window.scrollTo(0, 0); };
+  $('#next').onclick = () => { batch.idx++; viewToday(); window.scrollTo(0, 0); };
   if (canAutoFocus) $('#next').focus();
   else $('#fb').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
@@ -1089,10 +1088,11 @@ function installCard() {
   return `<div class="card"><div class="install-hint"><img src="/icons/icon-192.png" alt=""><div><h3 style="margin:0">Lépcsőfok alkalmazás</h3>${body}</div></div></div>`;
 }
 
-// mobil: a fókuszba kerülő mező legyen látható a görgethető tartalomban
-document.addEventListener('focusin', (e) => {
-  if (canAutoFocus || !e.target.matches('input[type=text], textarea')) return;
-  setTimeout(() => e.target.scrollIntoView({ block: 'center', behavior: 'smooth' }), 300);
+// mobil: gépelés közben az alsó menü elrejtése (csak a fókusz számít, a képernyőméret nem)
+const isTypingField = (el) => el && el.matches && el.matches('input:not([type=button]):not([type=checkbox]):not([type=radio]), textarea');
+document.addEventListener('focusin', (e) => { if (!canAutoFocus && isTypingField(e.target)) document.body.classList.add('typing'); });
+document.addEventListener('focusout', () => {
+  setTimeout(() => { if (!isTypingField(document.activeElement)) document.body.classList.remove('typing'); }, 0);
 });
 
 boot();

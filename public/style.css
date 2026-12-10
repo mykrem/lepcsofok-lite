@@ -120,13 +120,13 @@ nav button .ico { margin-right: 6px; }
 
 /* ---------- mobil ---------- */
 @media (max-width: 720px) {
-  /* app-héj: csak a tartalom görög, a fejléc és az alsó menü áll */
-  html, body { height: 100%; overflow: hidden; overscroll-behavior: none; }
-  body { -webkit-tap-highlight-color: transparent; display: flex; flex-direction: column; height: 100dvh; }
-  main { flex: 1; min-height: 0; width: 100%; max-width: none; overflow-y: auto; overflow-x: hidden;
-    -webkit-overflow-scrolling: touch; overscroll-behavior: contain;
-    padding: 12px 12px calc(84px + env(safe-area-inset-bottom)); }
-  .top { position: static; flex: none; padding: calc(8px + env(safe-area-inset-top)) 14px 8px; gap: 8px; flex-wrap: nowrap; justify-content: space-between; }
+  /* normál oldalgörgetés (a billentyűzet így megbízhatóan a mezőhöz görget); fejléc ragad, alsó menü fix */
+  html { overscroll-behavior-y: none; }
+  body { -webkit-tap-highlight-color: transparent; overflow-x: hidden; }
+  main { padding: 12px 12px calc(84px + env(safe-area-inset-bottom)); }
+  /* gépelés közben (billentyűzet nyitva) az alsó menü nem látszik, így nem csúszhat a mező fölé */
+  body.typing nav { visibility: hidden; }
+  .top { padding: calc(8px + env(safe-area-inset-top)) 14px 8px; gap: 8px; flex-wrap: nowrap; justify-content: space-between; }
   .lvl { display: block; font-size: .9rem; }
   /* alsó tab-sáv */
   nav {
