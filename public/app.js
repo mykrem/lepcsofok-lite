@@ -1126,5 +1126,13 @@ document.addEventListener('focusin', (e) => { if (!canAutoFocus && isTypingField
 document.addEventListener('focusout', () => {
   setTimeout(() => { if (!isTypingField(document.activeElement)) document.body.classList.remove('typing'); }, 0);
 });
+// a billentyűzet bezárásakor (pl. Vissza gomb) a mező fókuszban maradhat: a menü ekkor is jöjjön vissza.
+// A rejtés csak visibility, az elrendezést nem változtatja, így nem alakulhat ki oda-vissza kapcsolgatás.
+if (window.visualViewport && !canAutoFocus) {
+  visualViewport.addEventListener('resize', () => {
+    const kbOpen = visualViewport.height < window.innerHeight * 0.85;
+    document.body.classList.toggle('typing', kbOpen && isTypingField(document.activeElement));
+  });
+}
 
 boot();
