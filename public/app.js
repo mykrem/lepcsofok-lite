@@ -609,14 +609,32 @@ async function viewSettings() {
     </div>
     ${me.hasKey ? `
     <div class="card">
+      <h3>Groq kulcs <span class="small muted">(opcionális, ingyenes)</span></h3>
+      <p class="small muted">Gyors, ingyenes szöveges modell (pl. gpt-oss-120b) feladatgeneráláshoz és értékeléshez — jól jön, ha a Gemini napi kerete elfogy. Kulcs kártya nélkül: <a href="https://console.groq.com/keys" target="_blank" rel="noopener">console.groq.com/keys</a></p>
+      ${me.hasGroqKey ? `<p>✅ Groq kulcs elmentve · modell: <code>${esc(s.groqModel || '?')}</code></p>` : ''}
+      <div class="row"><input type="password" id="groqKey" class="grow" placeholder="${me.hasGroqKey ? 'Új Groq kulcs…' : 'gsk_…'}" autocomplete="off">
+      <button class="btn primary" id="saveGroq">Mentés</button>
+      ${me.hasGroqKey ? '<button class="btn danger" id="delGroq">Törlés</button>' : ''}</div>
+    </div>
+    <div class="card">
       <h3>Modellek és hang</h3>
       <div class="row" style="justify-content:space-between">
         <span class="small muted">${s.modelTestAt ? 'Utolsó modell-teszt: ' + new Date(s.modelTestAt).toLocaleString('hu-HU') : 'Még nem futott modell-teszt.'}</span>
         <button class="btn" id="testModels">🧪 Modellek tesztelése</button>
       </div>
       <div id="testReport"></div>
-      <label for="textModel">Szöveges modell (feladatgenerálás, értékelés, beszédértés)</label>
+      <label for="textModel">Gemini szöveges modell (feladatgenerálás, értékelés, beszédértés)</label>
       <select id="textModel"><option>${esc(s.textModel)}</option></select>
+      <p class="small muted" style="margin:4px 0 0">Tartalékok: ${esc((s.textFallbacks || []).join(' → ') || '—')}</p>
+      ${me.hasGroqKey ? `
+      <label for="groqModel">Groq modell</label>
+      <select id="groqModel"><option>${esc(s.groqModel || '')}</option></select>
+      <label for="textProvider">Elsődleges szöveges modell</label>
+      <select id="textProvider">
+        <option value="gemini" ${(s.textProvider || 'gemini') === 'gemini' ? 'selected' : ''}>Gemini (tartalék: Groq, majd Gemma)</option>
+        <option value="groq" ${s.textProvider === 'groq' ? 'selected' : ''}>Groq – gyorsabb (tartalék: Gemini, majd Gemma)</option>
+      </select>
+      <p class="small muted" style="margin:4px 0 0">A beszédértékelés (hangfelvétel) mindig Geminivel megy.</p>` : ''}
       <label for="ttsModel">Hangmodell (felolvasás)</label>
       <select id="ttsModel"><option>${esc(s.ttsModel)}</option></select>
       <label for="liveModel">Live modell (élő beszélgetés)</label>
@@ -660,6 +678,25 @@ async function viewSettings() {
       toast('Kulcs elmentve, a legjobb elérhető modellek kiválasztva.');
     } catch (e) { toast(e.message, 7000); $('#saveKey').disabled = false; }
   };
+  if ($('#saveGroq')) $('#saveGroq').onclick = async () => {
+    const key = $('#groqKey').value.trim();
+    if (!key) return;
+    const b = $('#saveGroq');
+    b.disabled = true;
+    b.innerHTML = '<span class="spinner"></span> Tesztelés…';
+    try {
+      const r = await api('/api/groq-key', { method: 'PUT', body: { key } });
+      me = await api('/api/me');
+      viewSettings();
+      toast(`Groq kulcs elmentve, modell: ${r.model}`);
+    } catch (e) { toast(e.message, 8000); b.disabled = false; b.textContent = 'Mentés'; }
+  };
+  if ($('#delGroq')) $('#delGroq').onclick = async () => {
+    if (!confirm('Biztosan törlöd a Groq kulcsot?')) return;
+    await api('/api/groq-key', { method: 'DELETE' });
+    me = await api('/api/me');
+    viewSettings();
+  };
   if ($('#delKey')) $('#delKey').onclick = async () => {
     if (!confirm('Biztosan törlöd a kulcsot?')) return;
     await api('/api/key', { method: 'DELETE' });
@@ -675,6 +712,7 @@ async function viewSettings() {
       fill($('#textModel'), m.text, s.textModel);
       fill($('#ttsModel'), m.tts, s.ttsModel);
       fill($('#liveModel'), m.live, s.liveModel || '');
+      if ($('#groqModel') && m.groq?.length) fill($('#groqModel'), m.groq, s.groqModel || '');
     }).catch(() => {});
     $('#testModels').onclick = async () => {
       const b = $('#testModels');
@@ -687,7 +725,7 @@ async function viewSettings() {
         showTestReport(r);
       } catch (e) { toast(e.message, 7000); b.disabled = false; b.textContent = '🧪 Modellek tesztelése'; }
     };
-    const collect = () => ({ textModel: $('#textModel').value, ttsModel: $('#ttsModel').value, liveModel: $('#liveModel').value, ttsProvider: $('#ttsProvider').value, voice: $('#voice').value, dailyGoal: $('#goal').value });
+    const collect = () => ({ textModel: $('#textModel').value, textProvider: $('#textProvider')?.value, groqModel: $('#groqModel')?.value, ttsModel: $('#ttsModel').value, liveModel: $('#liveModel').value, ttsProvider: $('#ttsProvider').value, voice: $('#voice').value, dailyGoal: $('#goal').value });
     $('#saveSettings').onclick = async () => {
       try {
         const r = await api('/api/settings', { method: 'PUT', body: collect() });
@@ -727,7 +765,7 @@ async function viewSettings() {
     me = null; batch = null; viewLogin();
   };
 }
-const KIND_HU = { text: 'Szöveg', tts: 'Felolvasás', live: 'Live' };
+const KIND_HU = { text: 'Szöveg', gemma: 'Gemma (tartalék)', groq: 'Groq', tts: 'Felolvasás', live: 'Live' };
 function showTestReport(t) {
   const box = $('#testReport');
   if (!box) return;
@@ -1045,13 +1083,10 @@ function installCard() {
   return `<div class="card"><div class="install-hint"><img src="/icons/icon-192.png" alt=""><div><h3 style="margin:0">Lépcsőfok alkalmazás</h3>${body}</div></div></div>`;
 }
 
-// mobil: amíg a billentyűzet nyitva van, az alsó menü elrejtőzik
-if (window.visualViewport) {
-  const vv = window.visualViewport;
-  const onVV = () => document.body.classList.toggle('kb-open', vv.height < window.innerHeight * 0.78 || (screen.height && vv.height < screen.height * 0.6));
-  vv.addEventListener('resize', onVV);
-  document.addEventListener('focusin', (e) => { if (e.target.matches('input, textarea, select') && !canAutoFocus) document.body.classList.add('kb-open'); });
-  document.addEventListener('focusout', () => setTimeout(onVV, 150));
-}
+// mobil: a fókuszba kerülő mező legyen látható a görgethető tartalomban
+document.addEventListener('focusin', (e) => {
+  if (canAutoFocus || !e.target.matches('input[type=text], textarea')) return;
+  setTimeout(() => e.target.scrollIntoView({ block: 'center', behavior: 'smooth' }), 300);
+});
 
 boot();

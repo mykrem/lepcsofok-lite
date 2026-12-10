@@ -126,8 +126,6 @@ nav button .ico { margin-right: 6px; }
   main { flex: 1; min-height: 0; width: 100%; max-width: none; overflow-y: auto; overflow-x: hidden;
     -webkit-overflow-scrolling: touch; overscroll-behavior: contain;
     padding: 12px 12px calc(84px + env(safe-area-inset-bottom)); }
-  body.kb-open main { padding-bottom: 16px; }
-  body.kb-open nav { display: none; }
   .top { position: static; flex: none; padding: calc(8px + env(safe-area-inset-top)) 14px 8px; gap: 8px; flex-wrap: nowrap; justify-content: space-between; }
   .lvl { display: block; font-size: .9rem; }
   /* alsó tab-sáv */

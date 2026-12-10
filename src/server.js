@@ -10,6 +10,7 @@ import {
 import * as store from './store.js';
 import { SKILLS } from './store.js';
 import * as gemini from './gemini.js';
+import * as groq from './groq.js';
 import { recordResult, weakTopics, streak, cefr, overall, normTopic, BANDS } from './level.js';
 import { generateBatch, gradeTranslation, gradeGapFree, gradeSpeaking, themeOfDay } from './tasks.js';
 import { WebSocket } from 'ws';
@@ -104,8 +105,10 @@ function needKey(req, res, next) {
   const key = store.decrypt(req.user.geminiKey);
   if (!key) return res.status(400).json({ error: 'Előbb add meg a Gemini API kulcsodat a Beállításokban.', code: 'NO_KEY' });
   req.key = key;
-  // választott modell + a teszt által talált tartalékok (túlterhelés / kvóta esetén)
-  req.textModel = [req.user.settings.textModel || gemini.DEFAULT_TEXT_MODEL, ...(req.user.settings.textFallbacks || [])];
+  // szöveges kérések: Gemini + opcionális Groq kulcs; modell-lánc tartalékokkal (túlterhelés / kvóta esetén)
+  const groqKey = req.user.groqKey ? store.decrypt(req.user.groqKey) : null;
+  req.textKey = { gemini: key, groq: groqKey };
+  req.textModel = gemini.textChain(req.user.settings, !!groqKey);
   req.ttsModel = req.user.settings.ttsModel || gemini.DEFAULT_TTS_MODEL;
   next();
 }
@@ -243,6 +246,7 @@ app.get('/api/me', auth, (req, res) => {
   res.json({
     name: u.name,
     hasKey: !!u.geminiKey,
+    hasGroqKey: !!u.groqKey,
     settings: {
       ...u.settings,
       textModel: u.settings.textModel || gemini.DEFAULT_TEXT_MODEL,
@@ -289,9 +293,11 @@ app.put('/api/key', auth, wrap(async (req, res) => {
 }));
 
 async function runModelTest(user, key) {
-  const t = await gemini.testModels(key, WebSocket);
+  const groqKey = user.groqKey ? store.decrypt(user.groqKey) : null;
+  const t = await gemini.testModels(key, WebSocket, { groqKey });
   const s = user.settings;
   if (t.pick.text) { s.textModel = t.pick.text; s.textFallbacks = t.pick.textFallbacks || []; }
+  if (t.pick.groq) s.groqModel = t.pick.groq;
   if (t.pick.tts) s.ttsModel = t.pick.tts;
   if (t.pick.live) s.liveModel = t.pick.live;
   s.modelTestAt = Date.now();
@@ -303,6 +309,39 @@ app.post('/api/models/test', auth, needKey, wrap(async (req, res) => {
   res.json(await runModelTest(req.user, req.key));
 }));
 
+// ---------- Groq (opcionális, ingyenes szöveges modell) ----------
+app.put('/api/groq-key', auth, wrap(async (req, res) => {
+  const key = String(req.body?.key || '').replace(/\s+/g, '').replace(/^["'`]+|["'`]+$/g, '').replace(/^(GROQ_API_KEY=|Bearer)/i, '');
+  if (!/^[\x21-\x7e]{20,256}$/.test(key) || /["'`<>\\]/.test(key)) {
+    return res.status(400).json({ error: 'Ez nem tűnik Groq API kulcsnak (gsk_… kezdetű).' });
+  }
+  let models;
+  try {
+    models = await groq.listModels(key);
+  } catch (e) {
+    return res.status(e.status === 401 || e.status === 403 ? 400 : 502).json({ error: `A Groq elutasította a kulcsot vagy nem elérhető: ${e.message}` });
+  }
+  // az első működő (legjobb) modell kiválasztása
+  const report = [];
+  let pick = null;
+  for (const m of models.slice(0, 4)) {
+    const t0 = Date.now();
+    try { await groq.ping(key, m.id); report.push({ kind: 'groq', id: m.id, ok: true, ms: Date.now() - t0 }); pick = m.id; break; } catch (e) { report.push({ kind: 'groq', id: m.id, ok: false, error: String(e.message).slice(0, 160) }); }
+  }
+  if (!pick) return res.status(400).json({ error: `Egyik Groq modell sem válaszolt: ${report.map((r) => r.id + ': ' + r.error).join('; ')}` });
+  req.user.groqKey = store.encrypt(key);
+  req.user.settings.groqModel = pick;
+  store.save();
+  res.json({ ok: true, model: pick, report });
+}));
+
+app.delete('/api/groq-key', auth, (req, res) => {
+  req.user.groqKey = null;
+  if (req.user.settings.textProvider === 'groq') req.user.settings.textProvider = 'gemini';
+  store.save();
+  res.json({ ok: true });
+});
+
 app.delete('/api/key', auth, (req, res) => {
   req.user.geminiKey = null;
   store.save();
@@ -310,7 +349,10 @@ app.delete('/api/key', auth, (req, res) => {
 });
 
 app.get('/api/models', auth, needKey, wrap(async (req, res) => {
-  res.json(await gemini.listModels(req.key));
+  const m = await gemini.listModels(req.key);
+  m.groq = [];
+  if (req.textKey.groq) { try { m.groq = await groq.listModels(req.textKey.groq); } catch {} }
+  res.json(m);
 }));
 
 app.put('/api/settings', auth, (req, res) => {
@@ -322,6 +364,8 @@ app.put('/api/settings', auth, (req, res) => {
   if (modelId(b.liveModel)) s.liveModel = b.liveModel;
   if (gemini.VOICES.includes(b.voice)) s.voice = b.voice;
   if (['live', 'tts'].includes(b.ttsProvider)) s.ttsProvider = b.ttsProvider;
+  if (['gemini', 'groq'].includes(b.textProvider)) s.textProvider = b.textProvider;
+  if (typeof b.groqModel === 'string' && /^[\w.\-/]{3,80}$/.test(b.groqModel)) s.groqModel = b.groqModel;
   if (Number.isFinite(+b.dailyGoal)) s.dailyGoal = Math.max(3, Math.min(50, Math.round(+b.dailyGoal)));
   store.save();
   res.json({ ok: true, settings: s });
@@ -347,7 +391,7 @@ app.post('/api/reset-progress', auth, (req, res) => {
 app.post('/api/tasks', auth, needKey, wrap(async (req, res) => {
   const size = Math.max(4, Math.min(12, Number(req.body?.size) || 8));
   const conversation = !!req.user.settings.liveModel && req.body?.conversation !== false;
-  res.json(await generateBatch(req.user, req.key, req.textModel, size, { conversation }));
+  res.json(await generateBatch(req.user, req.textKey, req.textModel, size, { conversation }));
 }));
 
 app.post('/api/tts', auth, needKey, wrap(async (req, res) => {
@@ -408,8 +452,8 @@ app.post('/api/grade', auth, needKey, wrap(async (req, res) => {
   if (!answer) return res.status(400).json({ error: 'Üres válasz.' });
   const meta = taskMeta(task);
   const g = task.type === 'gap'
-    ? await gradeGapFree(req.key, req.textModel, task, answer)
-    : await gradeTranslation(req.key, req.textModel, task, answer);
+    ? await gradeGapFree(req.textKey, req.textModel, task, answer)
+    : await gradeTranslation(req.textKey, req.textModel, task, answer);
   const topic = g.score < 0.6 && g.mistakes[0]?.topic ? normTopic(g.mistakes[0].topic) : meta.topic;
   const change = recordResult(req.user, { ...meta, topic, score: g.score });
   bumpMistakeTopics(req.user, g.mistakes, topic);
@@ -422,7 +466,7 @@ app.post('/api/grade/speaking', auth, needKey, wrap(async (req, res) => {
   const audio = String(req.body?.audio || '');
   if (audio.length < 1000) return res.status(400).json({ error: 'Túl rövid felvétel.' });
   const meta = taskMeta(task);
-  const g = await gradeSpeaking(req.key, req.textModel, task, audio);
+  const g = await gradeSpeaking(req.textKey, req.textModel, task, audio);
   const change = recordResult(req.user, { ...meta, score: g.score });
   bumpMistakeTopics(req.user, g.mistakes, meta.topic);
   store.save();

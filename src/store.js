@@ -79,6 +79,7 @@ export function createUser(name, id = crypto.randomBytes(16).toString('base64url
     createdAt: now,
     passkeys: [],
     geminiKey: null,
+    groqKey: null,
     settings: { textModel: null, ttsModel: null, voice: 'Kore', dailyGoal: 10 },
     ratings: Object.fromEntries(SKILLS.map((s) => [s, { r: 150, n: 0 }])),
     log: [], // {t, skill, type, d, s, topic}

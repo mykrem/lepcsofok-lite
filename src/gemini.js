@@ -1,5 +1,6 @@
 // Vékony Gemini API kliens (REST, beépített fetch). Szöveg, hang-bemenet és TTS.
 import { WebSocket } from 'ws';
+import * as groq from './groq.js';
 const BASE = 'https://generativelanguage.googleapis.com/v1beta';
 
 export const DEFAULT_TEXT_MODEL = process.env.GEMINI_TEXT_MODEL || 'gemini-2.5-flash';
@@ -40,16 +41,36 @@ async function call(key, model, body, timeoutMs = 90000) {
 
 function extractText(json) {
   const parts = json?.candidates?.[0]?.content?.parts || [];
-  return parts.map((p) => p.text || '').join('');
+  return parts.filter((p) => !p.thought).map((p) => p.text || '').join(''); // gondolkodó modellek: a gondolatmenet kimarad
 }
 
 export function parseJson(text) {
+  text = String(text || '').replace(/```(?:json)?/gi, '');
   try {
     return JSON.parse(text);
   } catch {
-    const m = text.match(/[[{][\s\S]*[\]}]/);
-    if (m) return JSON.parse(m[0]);
-    throw new GeminiError('A Gemini válasza nem értelmezhető JSON.', 502);
+    // a leghosszabb, önmagában érvényes JSON-objektum / -tömb kikeresése (pl. elé írt magyarázat esetén)
+    let best = null;
+    for (let i = 0; i < text.length; i++) {
+      if (text[i] !== '{' && text[i] !== '[') continue;
+      let depth = 0, inStr = false, esc = false;
+      for (let j = i; j < text.length; j++) {
+        const c = text[j];
+        if (inStr) { if (esc) esc = false; else if (c === '\\') esc = true; else if (c === '"') inStr = false; continue; }
+        if (c === '"') inStr = true;
+        else if (c === '{' || c === '[') depth++;
+        else if (c === '}' || c === ']') {
+          if (--depth === 0) {
+            if (!best || j + 1 - i > best.len) {
+              try { best = { val: JSON.parse(text.slice(i, j + 1)), len: j + 1 - i }; } catch {}
+            }
+            break;
+          }
+        }
+      }
+    }
+    if (best) return best.val;
+    throw new GeminiError('A modell válasza nem értelmezhető JSON.', 502);
   }
 }
 
@@ -57,26 +78,48 @@ export function parseJson(text) {
 // Átmeneti / modell-specifikus hibák, amiknél érdemes a következő (tartalék) modellel próbálkozni
 const retriable = (e) => e instanceof GeminiError && ([429, 500, 503, 504, 404].includes(e.status) || /no longer available|overloaded|high demand/i.test(e.message));
 
-/** JSON választ kér a szöveges modelltől. model lehet tömb is: sorban próbálja, ha túlterhelt / kvóta. */
+/**
+ * JSON választ kér a szöveges modelltől. model lehet tömb is: sorban próbálja, ha túlterhelt / kvóta.
+ * A lista elemei: Gemini/Gemma modell-azonosító, vagy "groq:<modell>" (ehhez key = { gemini, groq }).
+ * A Groq hangot nem fogad: hangos kérésnél kimarad.
+ */
 export async function generateJson(key, model, parts, { temperature = 0.9, system } = {}) {
+  const keys = typeof key === 'string' ? { gemini: key } : key || {};
   const body = {
     contents: [{ role: 'user', parts }],
     generationConfig: { responseMimeType: 'application/json', temperature },
   };
   if (system) body.systemInstruction = { parts: [{ text: system }] };
-  const models = [...new Set([model].flat().filter(Boolean))];
+  const hasAudio = parts.some((p) => p.inlineData);
+  const models = [...new Set([model].flat().filter(Boolean))]
+    .filter((m) => !m.startsWith('groq:') || (keys.groq && !hasAudio));
   let last;
-  for (const m of models) {
+  for (const [i, m] of models.entries()) {
     try {
-      const json = await call(key, m, body);
+      if (m.startsWith('groq:')) {
+        const text = parts.map((p) => p.text || '').join('\n');
+        return parseJson(await groq.generateJson(keys.groq, m.slice(5), text, { system, temperature }));
+      }
+      const json = await call(keys.gemini, m, body);
       return parseJson(extractText(json));
     } catch (e) {
       last = e;
-      if (!retriable(e)) throw e;
-      console.warn(`[gemini] ${m} nem elérhető (${e.status}), következő modell…`);
+      const isLast = i === models.length - 1;
+      // a Groq / Gemma tartalékoknál bármilyen hiba után jöhet a következő modell
+      if (isLast || (!retriable(e) && !/^(groq:|gemma)/.test(m) && !/^(groq:|gemma)/.test(models[i + 1] || ''))) throw e;
+      console.warn(`[text] ${m} nem elérhető (${e.status}), következő modell…`);
     }
   }
-  throw last;
+  throw last || new GeminiError('Nincs használható szöveges modell.', 503);
+}
+
+/** Szöveges modell-lánc: Gemini modellek → Groq → Gemma (lassú, végső tartalék). Groq elsődlegesként is választható. */
+export function textChain(s, hasGroq) {
+  const all = [...new Set([s.textModel || DEFAULT_TEXT_MODEL, ...(s.textFallbacks || [])])];
+  const gem = all.filter((m) => !/^gemma/.test(m));
+  const gemma = all.filter((m) => /^gemma/.test(m));
+  const q = hasGroq && s.groqModel ? [`groq:${s.groqModel}`] : [];
+  return s.textProvider === 'groq' && q.length ? [...q, ...gem, ...gemma] : [...gem, ...q, ...gemma];
 }
 
 /**
@@ -174,7 +217,7 @@ export async function listModels(key) {
   }
   const gen = (m) => m.methods.includes('generateContent');
   const isLive = (m) => m.methods.includes('bidiGenerateContent') || /live|native-audio/i.test(m.id);
-  const text = all.filter((m) => gen(m) && /^gemini-/i.test(m.id) && !isLive(m)
+  const text = all.filter((m) => gen(m) && /^(gemini|gemma)-/i.test(m.id) && !isLive(m)
     && !/tts|image|embedding|audio|robotics|computer-use|translate|transcribe|aqa|learnlm/i.test(m.id));
   const tts = all.filter((m) => gen(m) && /tts/i.test(m.id));
   const live = all.filter((m) => isLive(m) && !/translate|image|tts/i.test(m.id));
@@ -184,6 +227,7 @@ export async function listModels(key) {
 
 // Rangsor: magasabb verzió > pro > flash > lite; azonos szinten a stabil előzi az előzetest.
 function modelScore(id) {
+  if (/^gemma/i.test(id)) return -100 + (Number((id.match(/(\d+)b/i) || [])[1]) || 0) / 100; // Gemma a Geminik után, nagyobb előbb
   const v = Number((id.match(/gemini-(\d+(?:\.\d+)?)/i) || [])[1]) || 0;
   const tier = /pro/.test(id) ? 3 : /lite/.test(id) ? 1 : 2;
   const stable = /preview|exp|experimental/.test(id) ? 0 : 1;
@@ -334,7 +378,7 @@ export function pingLive(key, model, WebSocketImpl, timeoutMs = 12000) {
  * Elérhetőségi teszt: kategóriánként a rangsor elejéről indulva kipróbálja a modelleket,
  * és az első (= legmagasabb) ténylegesen működőt választja. Visszaad: választás + napló.
  */
-export async function testModels(key, WebSocketImpl, { maxPerKind = 20, wantText = 3 } = {}) {
+export async function testModels(key, WebSocketImpl, { maxPerKind = 20, wantText = 3, groqKey = null } = {}) {
   const models = await listModels(key);
   const report = [];
   const pick = {};
@@ -354,12 +398,24 @@ export async function testModels(key, WebSocketImpl, { maxPerKind = 20, wantText
       }
     }
   };
+  const gemini = models.text.filter((m) => !/^gemma/.test(m.id));
+  const gemmas = models.text.filter((m) => /^gemma/.test(m.id)).slice(0, 2);
+  let groqModels = [];
+  if (groqKey) {
+    try { groqModels = await groq.listModels(groqKey); } catch (e) { report.push({ kind: 'groq', id: '(lista)', ok: false, error: String(e.message).slice(0, 160) }); }
+  }
   await Promise.all([
-    tryKind('text', models.text, (id) => ping(key, id), wantText),
+    tryKind('text', gemini, (id) => ping(key, id), wantText),
+    tryKind('gemma', gemmas, (id) => ping(key, id), 1),
+    groqModels.length ? tryKind('groq', groqModels.slice(0, 4), (id) => groq.ping(groqKey, id)) : null,
     tryKind('tts', models.tts, (id) => tts(key, id, 'Hi.')),
     tryKind('live', models.live, (id) => pingLive(key, id, WebSocketImpl)),
   ]);
-  const order = { text: 0, tts: 1, live: 2 };
+  // a Gemma modellek mindig tartalékként a lánc végére kerülnek (külön, bőkezűbb kerettel)
+  pick.textFallbacks = [...(pick.textFallbacks || []), ...gemmas.map((m) => m.id)];
+  if (!pick.text && gemmas.length) pick.text = pick.gemma || gemmas[0].id;
+  pick.textFallbacks = pick.textFallbacks.filter((m) => m !== pick.text);
+  const order = { text: 0, gemma: 1, groq: 2, tts: 3, live: 4 };
   report.sort((a, b) => order[a.kind] - order[b.kind]);
   return { models, pick, report };
 }

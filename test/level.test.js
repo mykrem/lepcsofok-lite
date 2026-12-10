@@ -64,3 +64,17 @@ test('feladatterv beszélgetéssel: 8 elem, az utolsó élő beszélgetés', () 
   assert.equal(plan.at(-1).type, 'conversation');
   assert.equal(plan.filter((p) => p.type === 'conversation').length, 1);
 });
+
+test('JSON kinyerése gondolatmenetes / körítéses válaszból', async () => {
+  const g = await import('../src/gemini.js');
+  assert.deepEqual(g.parseJson('Thinking: format {"question":""}\n```json\n{"tasks":[{"q":"a {b}"}]}\n```'), { tasks: [{ q: 'a {b}' }] });
+});
+
+test('szöveges modell-lánc: Gemini → Groq → Gemma, illetve Groq elöl', async () => {
+  const g = await import('../src/gemini.js');
+  const s = { textModel: 'gemini-3.8-flash', textFallbacks: ['gemini-3.5-flash', 'gemma-4-31b-it'], groqModel: 'openai/gpt-oss-120b' };
+  assert.deepEqual(g.textChain(s, true), ['gemini-3.8-flash', 'gemini-3.5-flash', 'groq:openai/gpt-oss-120b', 'gemma-4-31b-it']);
+  assert.deepEqual(g.textChain({ ...s, textProvider: 'groq' }, true)[0], 'groq:openai/gpt-oss-120b');
+  assert.deepEqual(g.textChain(s, false), ['gemini-3.8-flash', 'gemini-3.5-flash', 'gemma-4-31b-it']);
+  assert.ok(g.rank([{ id: 'gemma-4-31b-it' }, { id: 'gemini-2.5-flash' }])[0].id.startsWith('gemini'));
+});
