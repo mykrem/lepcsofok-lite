@@ -23,16 +23,23 @@ if ! $DOCKER compose version >/dev/null 2>&1; then
   $SUDO apt-get update -y && $SUDO apt-get install -y docker-compose-plugin
 fi
 
+download_tar() {
+  say "Letöltés (tar): $DIR"
+  mkdir -p "$DIR"
+  curl -fsSL "${REPO%.git}/archive/refs/heads/$BRANCH.tar.gz" | tar -xz --strip-components=1 -C "$DIR"
+}
 if [ -d "$DIR/.git" ]; then
   say "Frissítés: $DIR"
-  git -C "$DIR" pull --ff-only
+  # a kód a GitHub-verzióra áll; a .env és az adatok (Docker volume) nem változnak
+  git -C "$DIR" fetch --depth 1 origin "$BRANCH"
+  git -C "$DIR" reset --hard FETCH_HEAD
+elif [ -d "$DIR" ] && [ -n "$(ls -A "$DIR" 2>/dev/null)" ]; then
+  download_tar   # meglévő, nem git-es mappa: a fájlok felülíródnak, a .env marad
 elif command -v git >/dev/null; then
   say "Letöltés: $REPO → $DIR"
   git clone --depth 1 -b "$BRANCH" "$REPO" "$DIR"
 else
-  say "Letöltés (tar): $DIR"
-  mkdir -p "$DIR"
-  curl -fsSL "${REPO%.git}/archive/refs/heads/$BRANCH.tar.gz" | tar -xz --strip-components=1 -C "$DIR"
+  download_tar
 fi
 cd "$DIR"
 
@@ -53,7 +60,12 @@ $DOCKER compose up -d --build --remove-orphans
 APP_PORT="$(grep '^PORT=' .env | cut -d= -f2- || echo 3000)"
 IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
 echo
-say "Kész! 🎉"
+VER=""
+for i in 1 2 3 4 5 6 7 8 9 10; do
+  VER="$(curl -fsS "http://localhost:${APP_PORT}/api/version" 2>/dev/null | grep -o '[0-9a-f]\{8\}' | head -1)" && [ -n "$VER" ] && break
+  sleep 2
+done
+say "Kész! 🎉  Futó verzió: ${VER:-ismeretlen} (a Beállítások alján is látszik)"
 echo "   Helyben: http://localhost:${APP_PORT}"
 echo "   Hálózaton: http://${IP:-<pi-ip>}:${APP_PORT}"
 echo

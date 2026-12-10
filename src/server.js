@@ -1,6 +1,7 @@
 import express from 'express';
 import crypto from 'node:crypto';
 import path from 'node:path';
+import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import {
   generateRegistrationOptions, verifyRegistrationResponse,
@@ -29,8 +30,24 @@ app.use((req, res, next) => {
   res.set('X-Frame-Options', 'DENY');
   next();
 });
-// no-cache: frissítés után a böngésző azonnal az új fájlokat kapja (ETag-gel olcsó)
-app.use(express.static(path.join(__dirname, '..', 'public'), { setHeaders: (res) => res.set('Cache-Control', 'no-cache') }));
+// Verziózott statikus fájlok: az index.html az app.js?v=<hash> címre hivatkozik, így frissítés után
+// sem a böngésző, sem a Cloudflare nem adhat régi JavaScriptet. Az index.html maga sosem gyorsítótárazható.
+const PUBLIC = path.join(__dirname, '..', 'public');
+const VERSION = crypto.createHash('sha256')
+  .update(['index.html', 'app.js', 'style.css'].map((f) => fs.readFileSync(path.join(PUBLIC, f))).join('\n'))
+  .digest('hex').slice(0, 8);
+const INDEX_HTML = fs.readFileSync(path.join(PUBLIC, 'index.html'), 'utf8')
+  .replace('src="/app.js"', `src="/app.js?v=${VERSION}"`)
+  .replace('href="/style.css"', `href="/style.css?v=${VERSION}"`);
+function sendIndex(req, res) {
+  res.set('Cache-Control', 'no-store').type('html').send(INDEX_HTML);
+}
+app.get(['/', '/index.html'], sendIndex);
+app.use(express.static(PUBLIC, {
+  index: false,
+  setHeaders: (res) => res.set('Cache-Control', res.req.query.v === VERSION ? 'public, max-age=31536000, immutable' : 'no-cache'),
+}));
+app.get('/api/version', (req, res) => res.json({ version: VERSION }));
 
 // ---------- segédek ----------
 function cookies(req) {
@@ -234,6 +251,7 @@ app.get('/api/me', auth, (req, res) => {
     },
     voices: gemini.VOICES,
     scenarios: Object.keys(SCENARIOS),
+    version: VERSION,
     passkeys: u.passkeys.map((p) => ({ createdAt: p.createdAt, lastUsed: p.lastUsed, device: p.device })),
     level: { overall: overall(u), cefr: cefr(overall(u)) },
   });
@@ -433,7 +451,7 @@ app.get('/api/progress', auth, (req, res) => {
 app.get('/healthz', (req, res) => res.json({ ok: true }));
 
 // SPA fallback
-app.get(/^\/(?!api\/).*/, (req, res) => res.sendFile(path.join(__dirname, '..', 'public', 'index.html')));
+app.get(/^\/(?!api\/).*/, sendIndex);
 
 app.use((err, req, res, _next) => {
   const status = err instanceof gemini.GeminiError ? (err.status === 429 ? 429 : 502) : 500;

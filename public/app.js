@@ -594,7 +594,8 @@ async function viewSettings() {
         <button class="btn danger" id="reset">Haladás nullázása</button>
         <button class="btn danger" id="delAcc">Fiók törlése</button>
       </div>
-    </div>`;
+    </div>
+    <p class="small muted center" style="padding:6px 0">Lépcsőfok Lite · verzió <code>${esc(me.version || '?')}</code></p>`;
   $('#saveKey').onclick = async () => {
     const key = $('#key').value.trim();
     if (!key) return;
