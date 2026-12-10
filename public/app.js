@@ -608,14 +608,15 @@ async function viewSettings() {
       ${me.hasKey ? '<button class="btn danger" id="delKey">Törlés</button>' : ''}</div>
     </div>
     ${me.hasKey ? `
+    ${Object.entries(me.providers || {}).map(([p, P]) => `
     <div class="card">
-      <h3>Groq kulcs <span class="small muted">(opcionális, ingyenes)</span></h3>
-      <p class="small muted">Gyors, ingyenes szöveges modell (pl. gpt-oss-120b) feladatgeneráláshoz és értékeléshez — jól jön, ha a Gemini napi kerete elfogy. Kulcs kártya nélkül: <a href="https://console.groq.com/keys" target="_blank" rel="noopener">console.groq.com/keys</a></p>
-      ${me.hasGroqKey ? `<p>✅ Groq kulcs elmentve · modell: <code>${esc(s.groqModel || '?')}</code></p>` : ''}
-      <div class="row"><input type="password" id="groqKey" class="grow" placeholder="${me.hasGroqKey ? 'Új Groq kulcs…' : 'gsk_…'}" autocomplete="off">
-      <button class="btn primary" id="saveGroq">Mentés</button>
-      ${me.hasGroqKey ? '<button class="btn danger" id="delGroq">Törlés</button>' : ''}</div>
-    </div>
+      <h3>${esc(P.name)} kulcs <span class="small muted">(opcionális)</span></h3>
+      <p class="small muted">${esc(P.note)} Szöveges feladatokhoz és értékeléshez. Kulcs: <a href="${esc(P.keyUrl)}" target="_blank" rel="noopener">${esc(P.keyUrl.replace(/^https:\/\//, ''))}</a></p>
+      ${P.hasKey ? `<p>✅ Kulcs elmentve · modell: <code>${esc(P.model || '?')}</code></p>` : ''}
+      <div class="row"><input type="password" id="pk-${p}" class="grow" placeholder="${P.hasKey ? 'Új kulcs…' : esc(P.placeholder)}" autocomplete="off">
+      <button class="btn primary" data-savep="${p}">Mentés</button>
+      ${P.hasKey ? `<button class="btn danger" data-delp="${p}">Törlés</button>` : ''}</div>
+    </div>`).join('')}
     <div class="card">
       <h3>Modellek és hang</h3>
       <div class="row" style="justify-content:space-between">
@@ -626,13 +627,14 @@ async function viewSettings() {
       <label for="textModel">Gemini szöveges modell (feladatgenerálás, értékelés, beszédértés)</label>
       <select id="textModel"><option>${esc(s.textModel)}</option></select>
       <p class="small muted" style="margin:4px 0 0">Tartalékok: ${esc((s.textFallbacks || []).join(' → ') || '—')}</p>
-      ${me.hasGroqKey ? `
-      <label for="groqModel">Groq modell</label>
-      <select id="groqModel"><option>${esc(s.groqModel || '')}</option></select>
+      ${extProviders().map(([p, P]) => `
+      <label for="model-${p}">${esc(P.name)} modell</label>
+      <select id="model-${p}"><option>${esc(P.model || '')}</option></select>`).join('')}
+      ${extProviders().length ? `
       <label for="textProvider">Elsődleges szöveges modell</label>
       <select id="textProvider">
-        <option value="gemini" ${(s.textProvider || 'gemini') === 'gemini' ? 'selected' : ''}>Gemini (tartalék: Groq, majd Gemma)</option>
-        <option value="groq" ${s.textProvider === 'groq' ? 'selected' : ''}>Groq – gyorsabb (tartalék: Gemini, majd Gemma)</option>
+        <option value="gemini" ${(s.textProvider || 'gemini') === 'gemini' ? 'selected' : ''}>Gemini (tartalék: ${esc(extProviders().map(([, P]) => P.name).join(', '))}, majd Gemma)</option>
+        ${extProviders().map(([p, P]) => `<option value="${p}" ${s.textProvider === p ? 'selected' : ''}>${esc(P.name)} (tartalék: Gemini, majd a többi)</option>`).join('')}
       </select>
       <p class="small muted" style="margin:4px 0 0">A beszédértékelés (hangfelvétel) mindig Geminivel megy.</p>` : ''}
       <label for="ttsModel">Hangmodell (felolvasás)</label>
@@ -678,25 +680,26 @@ async function viewSettings() {
       toast('Kulcs elmentve, a legjobb elérhető modellek kiválasztva.');
     } catch (e) { toast(e.message, 7000); $('#saveKey').disabled = false; }
   };
-  if ($('#saveGroq')) $('#saveGroq').onclick = async () => {
-    const key = $('#groqKey').value.trim();
+  app.querySelectorAll('[data-savep]').forEach((b) => (b.onclick = async () => {
+    const p = b.dataset.savep;
+    const key = $(`#pk-${p}`).value.trim();
     if (!key) return;
-    const b = $('#saveGroq');
     b.disabled = true;
     b.innerHTML = '<span class="spinner"></span> Tesztelés…';
     try {
-      const r = await api('/api/groq-key', { method: 'PUT', body: { key } });
+      const r = await api(`/api/provider-key/${p}`, { method: 'PUT', body: { key } });
       me = await api('/api/me');
       viewSettings();
-      toast(`Groq kulcs elmentve, modell: ${r.model}`);
-    } catch (e) { toast(e.message, 8000); b.disabled = false; b.textContent = 'Mentés'; }
-  };
-  if ($('#delGroq')) $('#delGroq').onclick = async () => {
-    if (!confirm('Biztosan törlöd a Groq kulcsot?')) return;
-    await api('/api/groq-key', { method: 'DELETE' });
+      toast(`${me.providers[p].name} kulcs elmentve, modell: ${r.model}`);
+    } catch (e) { toast(e.message, 9000); b.disabled = false; b.textContent = 'Mentés'; }
+  }));
+  app.querySelectorAll('[data-delp]').forEach((b) => (b.onclick = async () => {
+    const p = b.dataset.delp;
+    if (!confirm(`Biztosan törlöd a(z) ${me.providers[p].name} kulcsot?`)) return;
+    await api(`/api/provider-key/${p}`, { method: 'DELETE' });
     me = await api('/api/me');
     viewSettings();
-  };
+  }));
   if ($('#delKey')) $('#delKey').onclick = async () => {
     if (!confirm('Biztosan törlöd a kulcsot?')) return;
     await api('/api/key', { method: 'DELETE' });
@@ -712,7 +715,7 @@ async function viewSettings() {
       fill($('#textModel'), m.text, s.textModel);
       fill($('#ttsModel'), m.tts, s.ttsModel);
       fill($('#liveModel'), m.live, s.liveModel || '');
-      if ($('#groqModel') && m.groq?.length) fill($('#groqModel'), m.groq, s.groqModel || '');
+      for (const [p, P] of extProviders()) if ($(`#model-${p}`) && m[p]?.length) fill($(`#model-${p}`), m[p], P.model || '');
     }).catch(() => {});
     $('#testModels').onclick = async () => {
       const b = $('#testModels');
@@ -725,7 +728,8 @@ async function viewSettings() {
         showTestReport(r);
       } catch (e) { toast(e.message, 7000); b.disabled = false; b.textContent = '🧪 Modellek tesztelése'; }
     };
-    const collect = () => ({ textModel: $('#textModel').value, textProvider: $('#textProvider')?.value, groqModel: $('#groqModel')?.value, ttsModel: $('#ttsModel').value, liveModel: $('#liveModel').value, ttsProvider: $('#ttsProvider').value, voice: $('#voice').value, dailyGoal: $('#goal').value });
+    const collect = () => ({ textModel: $('#textModel').value, textProvider: $('#textProvider')?.value,
+      ...Object.fromEntries(extProviders().map(([p]) => [`${p}Model`, $(`#model-${p}`)?.value])), ttsModel: $('#ttsModel').value, liveModel: $('#liveModel').value, ttsProvider: $('#ttsProvider').value, voice: $('#voice').value, dailyGoal: $('#goal').value });
     $('#saveSettings').onclick = async () => {
       try {
         const r = await api('/api/settings', { method: 'PUT', body: collect() });
@@ -765,7 +769,9 @@ async function viewSettings() {
     me = null; batch = null; viewLogin();
   };
 }
-const KIND_HU = { text: 'Szöveg', gemma: 'Gemma (tartalék)', groq: 'Groq', tts: 'Felolvasás', live: 'Live' };
+const KIND_HU = { text: 'Szöveg', gemma: 'Gemma (tartalék)', groq: 'Groq', meta: 'Meta AI', tts: 'Felolvasás', live: 'Live' };
+// a felhasználó által kulccsal beállított külső szöveges szolgáltatók: [[id, {name, model, …}], …]
+const extProviders = () => Object.entries(me?.providers || {}).filter(([, P]) => P.hasKey);
 function showTestReport(t) {
   const box = $('#testReport');
   if (!box) return;

@@ -6,7 +6,7 @@ Egyszerű, önállóan hosztolható angol tanuló app. **Passkey-jel** lépsz be
 - ✨ **Napi AI-feladatok** (Gemini): nyelvtan, szókincs, fordítás, hallás utáni értés, beszéd
 - 📱 **Mobilbarát, telepíthető (PWA)**: alsó navigációs sáv, saját ikon és név a kezdőképernyőn (Android: ⋮ → Alkalmazás telepítése; iPhone: Megosztás → Főképernyőhöz adás)
 - 🗣️ **Beszélgetés a napi feladatok között**: minden adag zárófeladata egy 2–3 perces élő szerepjáték, amit az AI a gyenge pontjaidra szab
-- 🔁 **Ingyenes tartalék modellek**: Gemma 4 (ugyanazzal a Gemini kulccsal) és opcionálisan Groq (pl. `openai/gpt-oss-120b`, kulcs: console.groq.com/keys) — ha a Gemini napi kerete elfogy, automatikusan átvált
+- 🔁 **Ingyenes tartalék modellek**: Gemma 4 (ugyanazzal a Gemini kulccsal) és opcionálisan Groq (pl. `openai/gpt-oss-120b`, ingyenes kulcs: console.groq.com/keys) vagy Meta AI (Muse modellek, Meta Model API, kulcs: dev.meta.ai; fizetős, a `muse-ember-1.1` 2026.12.15-ig ingyenes) — ha a Gemini napi kerete elfogy, automatikusan átvált
 - 🎧 **Élő beszélgetés (Gemini Live)**: valós idejű hangos beszélgetés AI tanárral, szerepjátékokkal; a végén értékelés, ami beszámít a szintbe
 - 🧪 **Modell-teszt**: kategóriánként (szöveg, felolvasás, Live) kipróbálja a kulcsodhoz elérhető modelleket, és a legmagasabb működőt választja
 - 🔊 **Gemini hangmodellek**: felolvasás TTS-sel (párbeszédeknél két hanggal), a kiejtésedet pedig a Gemini hangértése értékeli

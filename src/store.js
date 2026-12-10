@@ -80,6 +80,7 @@ export function createUser(name, id = crypto.randomBytes(16).toString('base64url
     passkeys: [],
     geminiKey: null,
     groqKey: null,
+    metaKey: null,
     settings: { textModel: null, ttsModel: null, voice: 'Kore', dailyGoal: 10 },
     ratings: Object.fromEntries(SKILLS.map((s) => [s, { r: 150, n: 0 }])),
     log: [], // {t, skill, type, d, s, topic}
@@ -112,4 +113,14 @@ export function deleteUser(user) {
   for (const p of user.passkeys) delete db.credentials[p.id];
   delete db.users[user.id];
   flush();
+}
+
+/** Külső szöveges szolgáltatók visszafejtett kulcsai: { groq: '…', meta: '…' } (csak a megadottak). */
+export function providerKeys(user) {
+  const out = {};
+  for (const p of ['groq', 'meta']) {
+    const k = user[`${p}Key`] ? decrypt(user[`${p}Key`]) : null;
+    if (k) out[p] = k;
+  }
+  return out;
 }

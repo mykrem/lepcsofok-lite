@@ -10,7 +10,7 @@ import {
 import * as store from './store.js';
 import { SKILLS } from './store.js';
 import * as gemini from './gemini.js';
-import * as groq from './groq.js';
+import * as providers from './providers.js';
 import { recordResult, weakTopics, streak, cefr, overall, normTopic, BANDS } from './level.js';
 import { generateBatch, gradeTranslation, gradeGapFree, gradeSpeaking, themeOfDay } from './tasks.js';
 import { WebSocket } from 'ws';
@@ -105,10 +105,10 @@ function needKey(req, res, next) {
   const key = store.decrypt(req.user.geminiKey);
   if (!key) return res.status(400).json({ error: 'Előbb add meg a Gemini API kulcsodat a Beállításokban.', code: 'NO_KEY' });
   req.key = key;
-  // szöveges kérések: Gemini + opcionális Groq kulcs; modell-lánc tartalékokkal (túlterhelés / kvóta esetén)
-  const groqKey = req.user.groqKey ? store.decrypt(req.user.groqKey) : null;
-  req.textKey = { gemini: key, groq: groqKey };
-  req.textModel = gemini.textChain(req.user.settings, !!groqKey);
+  // szöveges kérések: Gemini + opcionális külső szolgáltatók (Groq, Meta); modell-lánc tartalékokkal
+  const pk = store.providerKeys(req.user);
+  req.textKey = { gemini: key, ...pk };
+  req.textModel = gemini.textChain(req.user.settings, pk);
   req.ttsModel = req.user.settings.ttsModel || gemini.DEFAULT_TTS_MODEL;
   next();
 }
@@ -247,6 +247,10 @@ app.get('/api/me', auth, (req, res) => {
     name: u.name,
     hasKey: !!u.geminiKey,
     hasGroqKey: !!u.groqKey,
+    providers: Object.fromEntries(providers.PROVIDER_IDS.map((p) => {
+      const P = providers.PROVIDERS[p];
+      return [p, { name: P.name, keyUrl: P.keyUrl, placeholder: P.placeholder, note: P.note, hasKey: !!u[`${p}Key`], model: u.settings[`${p}Model`] || null }];
+    })),
     settings: {
       ...u.settings,
       textModel: u.settings.textModel || gemini.DEFAULT_TEXT_MODEL,
@@ -293,11 +297,10 @@ app.put('/api/key', auth, wrap(async (req, res) => {
 }));
 
 async function runModelTest(user, key) {
-  const groqKey = user.groqKey ? store.decrypt(user.groqKey) : null;
-  const t = await gemini.testModels(key, WebSocket, { groqKey });
+  const t = await gemini.testModels(key, WebSocket, { providerKeys: store.providerKeys(user) });
   const s = user.settings;
   if (t.pick.text) { s.textModel = t.pick.text; s.textFallbacks = t.pick.textFallbacks || []; }
-  if (t.pick.groq) s.groqModel = t.pick.groq;
+  for (const p of providers.PROVIDER_IDS) if (t.pick[p]) s[`${p}Model`] = t.pick[p];
   if (t.pick.tts) s.ttsModel = t.pick.tts;
   if (t.pick.live) s.liveModel = t.pick.live;
   s.modelTestAt = Date.now();
@@ -309,35 +312,40 @@ app.post('/api/models/test', auth, needKey, wrap(async (req, res) => {
   res.json(await runModelTest(req.user, req.key));
 }));
 
-// ---------- Groq (opcionális, ingyenes szöveges modell) ----------
-app.put('/api/groq-key', auth, wrap(async (req, res) => {
-  const key = String(req.body?.key || '').replace(/\s+/g, '').replace(/^["'`]+|["'`]+$/g, '').replace(/^(GROQ_API_KEY=|Bearer)/i, '');
-  if (!/^[\x21-\x7e]{20,256}$/.test(key) || /["'`<>\\]/.test(key)) {
-    return res.status(400).json({ error: 'Ez nem tűnik Groq API kulcsnak (gsk_… kezdetű).' });
+// ---------- külső szöveges szolgáltatók (Groq, Meta AI): opcionális saját kulcs ----------
+app.put('/api/provider-key/:p', auth, wrap(async (req, res) => {
+  const p = req.params.p;
+  const P = providers.PROVIDERS[p];
+  if (!P) return res.status(404).json({ error: 'Ismeretlen szolgáltató.' });
+  const key = String(req.body?.key || '').replace(/\s+/g, '').replace(/^["'`]+|["'`]+$/g, '').replace(/^([A-Z_]+=|Bearer)/i, '');
+  if (!/^[\x21-\x7e]{16,512}$/.test(key) || /["'`<>\\]/.test(key)) {
+    return res.status(400).json({ error: `Ez nem tűnik ${P.name} API kulcsnak.` });
   }
   let models;
   try {
-    models = await groq.listModels(key);
+    models = await providers.listModels(p, key);
   } catch (e) {
-    return res.status(e.status === 401 || e.status === 403 ? 400 : 502).json({ error: `A Groq elutasította a kulcsot vagy nem elérhető: ${e.message}` });
+    return res.status(e.status === 401 || e.status === 403 ? 400 : 502).json({ error: `A(z) ${P.name} elutasította a kulcsot vagy nem elérhető: ${e.message}` });
   }
   // az első működő (legjobb) modell kiválasztása
   const report = [];
   let pick = null;
   for (const m of models.slice(0, 4)) {
     const t0 = Date.now();
-    try { await groq.ping(key, m.id); report.push({ kind: 'groq', id: m.id, ok: true, ms: Date.now() - t0 }); pick = m.id; break; } catch (e) { report.push({ kind: 'groq', id: m.id, ok: false, error: String(e.message).slice(0, 160) }); }
+    try { await providers.ping(p, key, m.id); report.push({ kind: p, id: m.id, ok: true, ms: Date.now() - t0 }); pick = m.id; break; } catch (e) { report.push({ kind: p, id: m.id, ok: false, error: String(e.message).slice(0, 160) }); }
   }
-  if (!pick) return res.status(400).json({ error: `Egyik Groq modell sem válaszolt: ${report.map((r) => r.id + ': ' + r.error).join('; ')}` });
-  req.user.groqKey = store.encrypt(key);
-  req.user.settings.groqModel = pick;
+  if (!pick) return res.status(400).json({ error: `Egyik ${P.name} modell sem válaszolt: ${report.map((r) => r.id + ': ' + r.error).join('; ') || 'nincs elérhető modell'}` });
+  req.user[`${p}Key`] = store.encrypt(key);
+  req.user.settings[`${p}Model`] = pick;
   store.save();
   res.json({ ok: true, model: pick, report });
 }));
 
-app.delete('/api/groq-key', auth, (req, res) => {
-  req.user.groqKey = null;
-  if (req.user.settings.textProvider === 'groq') req.user.settings.textProvider = 'gemini';
+app.delete('/api/provider-key/:p', auth, (req, res) => {
+  const p = req.params.p;
+  if (!providers.PROVIDERS[p]) return res.status(404).json({ error: 'Ismeretlen szolgáltató.' });
+  req.user[`${p}Key`] = null;
+  if (req.user.settings.textProvider === p) req.user.settings.textProvider = 'gemini';
   store.save();
   res.json({ ok: true });
 });
@@ -350,8 +358,10 @@ app.delete('/api/key', auth, (req, res) => {
 
 app.get('/api/models', auth, needKey, wrap(async (req, res) => {
   const m = await gemini.listModels(req.key);
-  m.groq = [];
-  if (req.textKey.groq) { try { m.groq = await groq.listModels(req.textKey.groq); } catch {} }
+  for (const p of providers.PROVIDER_IDS) {
+    m[p] = [];
+    if (req.textKey[p]) { try { m[p] = await providers.listModels(p, req.textKey[p]); } catch {} }
+  }
   res.json(m);
 }));
 
@@ -364,8 +374,11 @@ app.put('/api/settings', auth, (req, res) => {
   if (modelId(b.liveModel)) s.liveModel = b.liveModel;
   if (gemini.VOICES.includes(b.voice)) s.voice = b.voice;
   if (['live', 'tts'].includes(b.ttsProvider)) s.ttsProvider = b.ttsProvider;
-  if (['gemini', 'groq'].includes(b.textProvider)) s.textProvider = b.textProvider;
-  if (typeof b.groqModel === 'string' && /^[\w.\-/]{3,80}$/.test(b.groqModel)) s.groqModel = b.groqModel;
+  if (['gemini', ...providers.PROVIDER_IDS].includes(b.textProvider)) s.textProvider = b.textProvider;
+  for (const p of providers.PROVIDER_IDS) {
+    const v = b[`${p}Model`];
+    if (typeof v === 'string' && /^[\w.\-/]{3,100}$/.test(v)) s[`${p}Model`] = v;
+  }
   if (Number.isFinite(+b.dailyGoal)) s.dailyGoal = Math.max(3, Math.min(50, Math.round(+b.dailyGoal)));
   store.save();
   res.json({ ok: true, settings: s });

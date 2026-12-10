@@ -184,8 +184,8 @@ export function attachLive(server, { readSession, getScenarioTheme }) {
       }
       send({ type: 'grading' });
       try {
-        const groqKey = user.groqKey ? store.decrypt(user.groqKey) : null;
-        const g = await gradeConversation({ gemini: key, groq: groqKey }, gemini.textChain(user.settings, !!groqKey), user, lines);
+        const pk = store.providerKeys(user);
+        const g = await gradeConversation({ gemini: key, ...pk }, gemini.textChain(user.settings, pk), user, lines);
         const sp = user.ratings.speaking.r;
         const est = Math.max(0, Math.min(600, Number(g.estimated_level) || sp));
         // a beszélgetés a saját szinten zajlott: nehézség = becsült szint; a súly a hosszal nő
