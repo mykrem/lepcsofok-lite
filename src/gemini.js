@@ -1,4 +1,5 @@
 // Vékony Gemini API kliens (REST, beépített fetch). Szöveg, hang-bemenet és TTS.
+import { WebSocket } from 'ws';
 const BASE = 'https://generativelanguage.googleapis.com/v1beta';
 
 export const DEFAULT_TEXT_MODEL = process.env.GEMINI_TEXT_MODEL || 'gemini-2.5-flash';
@@ -200,6 +201,119 @@ export async function ping(key, model) {
 
 export const liveUrl = (key) =>
   `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=${encodeURIComponent(key)}`;
+
+// ---------- felolvasás Live modellel ----------
+const LIVE_TTS_SYSTEM = `You are a speech synthesizer for English learners. Whatever text the user sends, you say it out loud exactly, verbatim, and nothing else.
+Speak clearly at a slightly slower, learner-friendly pace. Never answer, greet or comment.`;
+
+// az átirat és az eredeti szöveg szavainak egyezése (0..1)
+const words = (t) => String(t).toLowerCase().replace(/<[^>]+>/g, ' ').replace(/[^a-z0-9' ]+/g, ' ').split(/\s+/).filter(Boolean);
+function coverage(original, heard) {
+  const h = new Set(words(heard));
+  const o = words(original);
+  return o.length ? o.filter((w) => h.has(w)).length / o.length : 0;
+}
+
+/** Egy szövegrész felolvastatása egy Live munkamenetben. Visszaad: { pcm, rate } */
+function liveSpeakOnceRaw(key, model, text, voice, timeoutMs = 60000) {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(liveUrl(key));
+    const chunks = [];
+    let rate = 24000;
+    let transcript = '';
+    let finished = false;
+    const done = (err) => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(t);
+      try { ws.close(); } catch {}
+      if (err) return reject(err);
+      if (!chunks.length) return reject(new GeminiError('A Live modell nem adott vissza hangot.', 502));
+      resolve({ pcm: Buffer.concat(chunks), rate, transcript });
+    };
+    const t = setTimeout(() => (chunks.length ? done() : done(new GeminiError('Live felolvasás: időtúllépés', 504))), timeoutMs);
+    ws.on('open', () => ws.send(JSON.stringify({
+      setup: {
+        model: `models/${model}`,
+        generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } } },
+        systemInstruction: { parts: [{ text: LIVE_TTS_SYSTEM }] },
+        outputAudioTranscription: {},
+      },
+    })));
+    ws.on('message', (data) => {
+      let m;
+      try { m = JSON.parse(data.toString()); } catch { return; }
+      if (m.setupComplete) {
+        ws.send(JSON.stringify({ clientContent: { turns: [{ role: 'user', parts: [{ text: `Say exactly this, verbatim: "${text.replace(/"/g, "'")}"` }] }], turnComplete: true } }));
+        return;
+      }
+      const sc = m.serverContent;
+      if (!sc) return;
+      if (sc.outputTranscription?.text) transcript += sc.outputTranscription.text;
+      for (const p of sc.modelTurn?.parts || []) {
+        if (p.inlineData?.data) {
+          chunks.push(Buffer.from(p.inlineData.data, 'base64'));
+          rate = Number(((p.inlineData.mimeType || '').match(/rate=(\d+)/) || [])[1]) || rate;
+        }
+      }
+      if (sc.turnComplete) done();
+    });
+    ws.on('close', (code, reason) => {
+      if (!finished) done(chunks.length ? null : new GeminiError(`Live: ${code} ${reason?.toString() || ''}`.trim(), code === 1011 ? 503 : 502));
+    });
+    ws.on('error', (e) => done(new GeminiError('Live: ' + e.message, 502)));
+  });
+}
+
+/** Felolvasás ellenőrzéssel: ha a Live átirata nem fedi le a szöveget, még egyszer próbálja. */
+async function liveSpeakOnce(key, model, text, voice) {
+  let best = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const r = await liveSpeakOnceRaw(key, model, text, voice);
+      r.coverage = coverage(text, r.transcript);
+      if (!best || r.coverage > best.coverage) best = r;
+      if (r.coverage >= 0.85) return r;
+    } catch (e) {
+      if (attempt === 1 && !best) throw e;
+    }
+  }
+  if (best && best.coverage >= 0.6) return best;
+  throw new GeminiError(`A Live felolvasás pontatlan volt (${Math.round((best?.coverage || 0) * 100)}% egyezés).`, 502);
+}
+
+/**
+ * Felolvasás Live modellel (pl. gemini-4-live). Párbeszédnél soronként, váltakozó hangokkal.
+ * Visszaad: WAV Buffer.
+ */
+export async function liveTts(key, model, text, { voice = 'Kore', speakers = [] } = {}) {
+  if (speakers.length < 2) {
+    const { pcm, rate } = await liveSpeakOnce(key, model, text, voice);
+    return pcmToWav(pcm, rate);
+  }
+  const marker = new RegExp(`(?:^|\\s)(${speakers.map((s) => s.replace(/\W/g, '')).join('|')})\\s*:\\s*`, 'g');
+  const pieces = text.split(marker);
+  const turns = [];
+  for (let i = 1; i < pieces.length; i += 2) {
+    const t = (pieces[i + 1] || '').trim();
+    if (t) turns.push({ speaker: pieces[i], text: t });
+  }
+  if (!turns.length) return liveTts(key, model, text, { voice });
+  const other = VOICES.find((v) => v !== voice) || 'Puck';
+  const voiceOf = (s) => (s === speakers[0] ? voice : other);
+  // legfeljebb 2 párhuzamos munkamenet, a sorrend megmarad
+  const results = new Array(turns.length);
+  let next = 0;
+  await Promise.all([0, 1].map(async () => {
+    while (next < turns.length) {
+      const i = next++;
+      results[i] = await liveSpeakOnce(key, model, turns[i].text, voiceOf(turns[i].speaker));
+    }
+  }));
+  const rate = results[0].rate;
+  const gap = Buffer.alloc(Math.round(rate * 0.35) * 2); // 350 ms csend a megszólalások között
+  return pcmToWav(Buffer.concat(results.flatMap((r, i) => (i ? [gap, r.pcm] : [r.pcm]))), rate);
+}
 
 /** Live modell próbája: setup elküldése, setupComplete-re várás. */
 export function pingLive(key, model, WebSocketImpl, timeoutMs = 12000) {

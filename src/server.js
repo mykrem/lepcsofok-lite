@@ -321,6 +321,7 @@ app.put('/api/settings', auth, (req, res) => {
   if (modelId(b.ttsModel)) s.ttsModel = b.ttsModel;
   if (modelId(b.liveModel)) s.liveModel = b.liveModel;
   if (gemini.VOICES.includes(b.voice)) s.voice = b.voice;
+  if (['live', 'tts'].includes(b.ttsProvider)) s.ttsProvider = b.ttsProvider;
   if (Number.isFinite(+b.dailyGoal)) s.dailyGoal = Math.max(3, Math.min(50, Math.round(+b.dailyGoal)));
   store.save();
   res.json({ ok: true, settings: s });
@@ -353,7 +354,17 @@ app.post('/api/tts', auth, needKey, wrap(async (req, res) => {
   const text = String(req.body?.text || '').slice(0, 2500);
   if (!text) return res.status(400).json({ error: 'Üres szöveg.' });
   const speakers = Array.isArray(req.body?.speakers) ? req.body.speakers.map(String).filter((s) => /^[A-Za-z]{1,12}$/.test(s)) : [];
-  const wav = await gemini.tts(req.key, req.ttsModel, text, { voice: req.user.settings.voice, speakers });
+  const s = req.user.settings;
+  const opts = { voice: s.voice, speakers };
+  // Felolvasás forrása: alapból a Live modell (bőkezűbb keret), tartalékként a TTS modell — és fordítva.
+  const viaLive = () => gemini.liveTts(req.key, s.liveModel, text, opts);
+  const viaTts = () => gemini.tts(req.key, req.ttsModel, text, opts);
+  const order = s.liveModel && (s.ttsProvider || 'live') === 'live' ? [viaLive, viaTts] : s.liveModel ? [viaTts, viaLive] : [viaTts];
+  let wav, last;
+  for (const fn of order) {
+    try { wav = await fn(); break; } catch (e) { last = e; console.warn('[tts]', e.status, e.message); }
+  }
+  if (!wav) throw last;
   res.set('Content-Type', 'audio/wav').set('Cache-Control', 'no-store').send(wav);
 }));
 

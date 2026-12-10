@@ -6,6 +6,9 @@ const SKILL_HU = { grammar: 'Nyelvtan', vocabulary: 'Szókincs', listening: 'Hal
 const TYPE_HU = { mcq: 'Feleletválasztós', gap: 'Kiegészítés', translate: 'Fordítás', listening: 'Hallás utáni értés', speaking: 'Beszéd', conversation: 'Élő beszélgetés' };
 const SKILLS = Object.keys(SKILL_HU);
 const BANDS = ['A1', 'A2', 'B1', 'B2', 'C1', 'C2'];
+// érintőképernyőn nem fókuszálunk automatikusan (felugró billentyűzet eltolná a nézetet)
+const canAutoFocus = matchMedia('(hover: hover) and (pointer: fine)').matches;
+const autoFocus = (el) => { if (el && canAutoFocus) el.focus(); };
 const cefr = (r) => BANDS[Math.max(0, Math.min(5, Math.floor(r / 100)))];
 
 let me = null;
@@ -145,6 +148,7 @@ function go(view) {
   if (live && live.view !== view) stopLive(true);
   currentView = view;
   window.scrollTo(0, 0);
+  app.scrollTop = 0;
   ({ today: viewToday, live: viewLive, progress: viewProgress, settings: viewSettings })[view]();
 }
 document.querySelectorAll('nav button').forEach((b) => (b.onclick = () => go(b.dataset.view)));
@@ -238,8 +242,9 @@ function showFeedback(score, html, res) {
       <div class="small" style="margin-top:6px">${deltaText(res?.change)}</div>
     </div>
     <div class="row" style="margin-top:12px"><button class="btn primary" id="next">Következő →</button></div>`;
-  $('#next').onclick = () => { batch.idx++; viewToday(); };
-  $('#next').focus();
+  $('#next').onclick = () => { batch.idx++; viewToday(); app.scrollTop = 0; window.scrollTo(0, 0); };
+  if (canAutoFocus) $('#next').focus();
+  else $('#fb').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
 
 async function submitObjective(t, score, html) {
@@ -284,7 +289,7 @@ function renderGap(t, body) {
     <div class="row"><input type="text" id="ans" class="grow" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="A hiányzó szó / szavak">
     <button class="btn primary" id="check">Ellenőrzés</button></div>`;
   const input = $('#ans');
-  input.focus();
+  autoFocus(input);
   input.onkeydown = (e) => e.key === 'Enter' && $('#check').click();
   $('#check').onclick = async () => {
     const a = input.value.trim();
@@ -310,7 +315,7 @@ function renderTranslate(t, body) {
     <p class="question">🇭🇺 ${esc(t.source_hu)}</p>
     <textarea id="ans" placeholder="Írd ide az angol fordítást…"></textarea>
     <div class="row" style="margin-top:8px"><button class="btn primary" id="check">Beküldés értékelésre</button></div>`;
-  $('#ans').focus();
+  autoFocus($('#ans'));
   $('#check').onclick = async () => {
     const a = $('#ans').value.trim();
     if (!a) return;
@@ -616,6 +621,11 @@ async function viewSettings() {
       <select id="ttsModel"><option>${esc(s.ttsModel)}</option></select>
       <label for="liveModel">Live modell (élő beszélgetés)</label>
       <select id="liveModel"><option>${esc(s.liveModel || '')}</option></select>
+      <label for="ttsProvider">Felolvasás</label>
+      <select id="ttsProvider">
+        <option value="live" ${(s.ttsProvider || 'live') === 'live' ? 'selected' : ''}>Live modellel (ajánlott, bőkezűbb keret) – tartalék: TTS</option>
+        <option value="tts" ${s.ttsProvider === 'tts' ? 'selected' : ''}>TTS modellel (gyorsabb, kéthangú párbeszéd) – tartalék: Live</option>
+      </select>
       <label for="voice">Hang</label>
       <div class="row"><select id="voice" class="grow">${me.voices.map((v) => `<option ${v === s.voice ? 'selected' : ''}>${v}</option>`).join('')}</select>
       <button class="btn" id="testVoice">🔊 Próba</button><div class="audio-holder" style="width:100%"></div></div>
@@ -677,7 +687,7 @@ async function viewSettings() {
         showTestReport(r);
       } catch (e) { toast(e.message, 7000); b.disabled = false; b.textContent = '🧪 Modellek tesztelése'; }
     };
-    const collect = () => ({ textModel: $('#textModel').value, ttsModel: $('#ttsModel').value, liveModel: $('#liveModel').value, voice: $('#voice').value, dailyGoal: $('#goal').value });
+    const collect = () => ({ textModel: $('#textModel').value, ttsModel: $('#ttsModel').value, liveModel: $('#liveModel').value, ttsProvider: $('#ttsProvider').value, voice: $('#voice').value, dailyGoal: $('#goal').value });
     $('#saveSettings').onclick = async () => {
       try {
         const r = await api('/api/settings', { method: 'PUT', body: collect() });
@@ -795,7 +805,7 @@ function viewLive() {
     b.classList.add('sel');
     scen = b.dataset.k;
     $('#custom').hidden = scen !== 'custom';
-    if (scen === 'custom') $('#custom').focus();
+    if (scen === 'custom') autoFocus($('#custom'));
   }));
   $('#startLive').onclick = () => startLive(scen, $('#custom').value.trim());
 }
@@ -1033,6 +1043,15 @@ function installCard() {
       Számítógépen a címsor jobb oldalán lévő telepítés ikonnal. (A telepítéshez HTTPS kell.)</p>`;
   }
   return `<div class="card"><div class="install-hint"><img src="/icons/icon-192.png" alt=""><div><h3 style="margin:0">Lépcsőfok alkalmazás</h3>${body}</div></div></div>`;
+}
+
+// mobil: amíg a billentyűzet nyitva van, az alsó menü elrejtőzik
+if (window.visualViewport) {
+  const vv = window.visualViewport;
+  const onVV = () => document.body.classList.toggle('kb-open', vv.height < window.innerHeight * 0.78 || (screen.height && vv.height < screen.height * 0.6));
+  vv.addEventListener('resize', onVV);
+  document.addEventListener('focusin', (e) => { if (e.target.matches('input, textarea, select') && !canAutoFocus) document.body.classList.add('kb-open'); });
+  document.addEventListener('focusout', () => setTimeout(onVV, 150));
 }
 
 boot();
